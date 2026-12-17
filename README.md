@@ -105,7 +105,7 @@ invented and fixed.
 ## Development
 
 ```bash
-go test ./...
+make ci   # build, gofmt, vet, staticcheck and the race tests, as CI runs them
 ```
 
 ## Licence

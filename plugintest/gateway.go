@@ -80,12 +80,22 @@ type CallResult struct {
 	NextTickSeconds float64         `json:"next_tick_seconds,omitempty"`
 }
 
+// startHome is HOME as the test binary started, before a test moved it.
+var startHome = os.Getenv("HOME")
+
 // Build compiles a main package into a temporary directory and returns the
 // executable, with the mode the gateway insists on.
+//
+// Go's module and build caches stay where they were when the tests
+// started, even when a test has pointed HOME at a temporary directory
+// first: go would fill a cache there whose read-only files that test's
+// cleanup cannot remove.
 func Build(t testing.TB, pkg string) string {
 	t.Helper()
 	bin := filepath.Join(t.TempDir(), "plugin")
-	out, err := exec.Command("go", "build", "-o", bin, pkg).CombinedOutput()
+	cmd := exec.Command("go", "build", "-o", bin, pkg)
+	cmd.Env = append(os.Environ(), goCaches(t)...)
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("go build %s: %v\n%s", pkg, err, out)
 	}
@@ -93,6 +103,26 @@ func Build(t testing.TB, pkg string) string {
 		t.Fatal(err)
 	}
 	return bin
+}
+
+// goCaches names Go's caches as they are under the starting HOME, for a
+// test that has moved HOME. It is empty when HOME has not moved.
+func goCaches(t testing.TB) []string {
+	t.Helper()
+	if startHome == "" || os.Getenv("HOME") == startHome {
+		return nil
+	}
+	cmd := exec.Command("go", "env", "GOPATH", "GOMODCACHE", "GOCACHE")
+	cmd.Env = append(os.Environ(), "HOME="+startHome)
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go env: %v", err)
+	}
+	vals := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(vals) != 3 {
+		t.Fatalf("go env: unexpected answer %q", out)
+	}
+	return []string{"GOPATH=" + vals[0], "GOMODCACHE=" + vals[1], "GOCACHE=" + vals[2]}
 }
 
 func (g *Gateway) fail(verb, msg string, stderr []byte) *Error {
