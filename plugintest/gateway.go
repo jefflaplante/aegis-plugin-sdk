@@ -1,0 +1,349 @@
+// Package plugintest helps a plugin test itself: a stand-in for the
+// gateway that runs the built binary the way Conduit does, checks for
+// scenes, and golden files.
+package plugintest
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jefflaplante/aegis-plugin-sdk/protocol"
+	"github.com/jefflaplante/aegis-plugin-sdk/scene"
+)
+
+// passEnv are the gateway's variables a plugin inherits. Everything else
+// stays in the gateway.
+var passEnv = []string{"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "TMPDIR"}
+
+// Gateway runs a plugin's executable the way a Conduit gateway does: no
+// shell, the small environment, the request on stdin, a timeout, bounded
+// output, and the checks the gateway makes on what comes back. It makes no
+// HTTP endpoint, keeps no tiles and applies no tool policy.
+type Gateway struct {
+	// Path is the plugin's executable.
+	Path string
+	// Name is the plugin's name in the config entry.
+	Name string
+	// Args are placed before the protocol verb. Nil is ["conduit"].
+	Args []string
+	// Env is the entry's `env`.
+	Env map[string]string
+	// DataDir is the plugin's private directory, for an entry with
+	// "private_data": true. Empty leaves CONDUIT_PLUGIN_DATA unset.
+	DataDir string
+	// Dir is the working directory. Empty is the executable's directory.
+	Dir string
+	// Timeout bounds one call. Zero is the gateway's default, 30 seconds.
+	Timeout time.Duration
+	// Legacy makes the gateway one from before view requests and the
+	// scene capabilities: a view gets an empty stdin.
+	Legacy bool
+	// Supports is what the gateway lists in a view request. Nil is both
+	// capabilities of a current gateway.
+	Supports []string
+
+	manifest *protocol.Manifest
+}
+
+// Error is a protocol failure: the plugin could not be run, timed out,
+// exited non-zero or printed something that is not the protocol.
+type Error struct {
+	Plugin, Verb, Msg string
+	// Stderr is the end of what the plugin wrote to stderr.
+	Stderr string
+}
+
+func (e *Error) Error() string {
+	s := fmt.Sprintf("plugin %s %s: %s", e.Plugin, e.Verb, e.Msg)
+	if e.Stderr != "" {
+		s += ": " + e.Stderr
+	}
+	return s
+}
+
+// CallResult is a call's answer as the gateway keeps it.
+type CallResult struct {
+	OK              bool            `json:"ok"`
+	Content         string          `json:"content,omitempty"`
+	Data            json.RawMessage `json:"data,omitempty"`
+	Error           string          `json:"error,omitempty"`
+	Changed         []string        `json:"changed,omitempty"`
+	NextTickSeconds float64         `json:"next_tick_seconds,omitempty"`
+}
+
+// Build compiles a main package into a temporary directory and returns the
+// executable, with the mode the gateway insists on.
+func Build(t testing.TB, pkg string) string {
+	t.Helper()
+	bin := filepath.Join(t.TempDir(), "plugin")
+	out, err := exec.Command("go", "build", "-o", bin, pkg).CombinedOutput()
+	if err != nil {
+		t.Fatalf("go build %s: %v\n%s", pkg, err, out)
+	}
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+func (g *Gateway) fail(verb, msg string, stderr []byte) *Error {
+	return &Error{Plugin: g.Name, Verb: verb, Msg: msg, Stderr: tail(string(stderr), 500)}
+}
+
+// tail returns the last n characters of s on one line.
+func tail(s string, n int) string {
+	s = strings.Join(strings.Fields(s), " ")
+	if r := []rune(s); len(r) > n {
+		return "…" + string(r[len(r)-n:])
+	}
+	return s
+}
+
+func checkExecutable(path string) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
+	}
+	if fi.Mode().Perm()&0o111 == 0 {
+		return fmt.Errorf("%s is not executable", path)
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("%s may be written by group or others (mode %04o); run chmod go-w on it", path, fi.Mode().Perm())
+	}
+	return nil
+}
+
+func (g *Gateway) env() []string {
+	var out []string
+	for _, k := range passEnv {
+		if v, ok := os.LookupEnv(k); ok {
+			out = append(out, k+"="+v)
+		}
+	}
+	for k, v := range g.Env {
+		out = append(out, k+"="+v)
+	}
+	if g.DataDir != "" {
+		out = append(out, protocol.EnvDataDir+"="+g.DataDir)
+	}
+	return append(out, protocol.EnvPlugin+"="+g.Name,
+		fmt.Sprintf("%s=%d", protocol.EnvProtocol, protocol.Version), "CONDUIT_TOOL_SHELL=1")
+}
+
+// run executes <path> <args...> <verb...> and returns the plugin's stdout.
+func (g *Gateway) run(timeout time.Duration, stdin []byte, limit int, verb ...string) ([]byte, error) {
+	if err := checkExecutable(g.Path); err != nil {
+		return nil, g.fail(verb[0], err.Error(), nil)
+	}
+	if timeout <= 0 {
+		timeout = 30 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	args := g.Args
+	if args == nil {
+		args = []string{"conduit"}
+	}
+	cmd := exec.CommandContext(ctx, g.Path, append(append([]string{}, args...), verb...)...)
+	cmd.Dir = g.Dir
+	if cmd.Dir == "" {
+		cmd.Dir = filepath.Dir(g.Path)
+	}
+	cmd.Env = g.env()
+	cmd.Stdin = bytes.NewReader(stdin)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	err := cmd.Run()
+	switch {
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		return nil, g.fail(verb[0], fmt.Sprintf("timed out after %s", timeout), stderr.Bytes())
+	case err != nil:
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return nil, g.fail(verb[0], fmt.Sprintf("exited with status %d", ee.ExitCode()), stderr.Bytes())
+		}
+		return nil, g.fail(verb[0], err.Error(), stderr.Bytes())
+	}
+	if stdout.Len() > limit {
+		return nil, g.fail(verb[0], fmt.Sprintf("printed more than %d bytes", limit), stderr.Bytes())
+	}
+	return stdout.Bytes(), nil
+}
+
+// Manifest loads the plugin's manifest and checks it as the gateway does
+// at start. It is read once.
+func (g *Gateway) Manifest() (*protocol.Manifest, error) {
+	if g.manifest != nil {
+		return g.manifest, nil
+	}
+	out, err := g.run(10*time.Second, nil, protocol.MaxManifestBytes, "manifest")
+	if err != nil {
+		return nil, err
+	}
+	m, err := protocol.ParseManifest(g.Name, out)
+	if err != nil {
+		return nil, g.fail("manifest", err.Error(), nil)
+	}
+	g.manifest = m
+	return m, nil
+}
+
+// Call runs one of the plugin's tools with the context a gateway would
+// give it. A tool failure is a result with OK false; an error is a
+// protocol failure (*Error).
+func (g *Gateway) Call(tool string, args map[string]any, cc protocol.CallContext) (*CallResult, error) {
+	return g.call(tool, args, cc, protocol.MaxResultBytes, 0)
+}
+
+// Agent is Call from a model turn; interactive says a person is in it.
+func (g *Gateway) Agent(tool string, args map[string]any, interactive bool) (*CallResult, error) {
+	cc := protocol.CallContext{Origin: protocol.OriginAgent, Principal: protocol.PrincipalOwner}
+	if interactive {
+		cc.Interactive = &interactive
+	}
+	return g.Call(tool, args, cc)
+}
+
+// Tap is Call from the owner's gesture on a tile.
+func (g *Gateway) Tap(tool string, args map[string]any) (*CallResult, error) {
+	return g.Call(tool, args, protocol.CallContext{Origin: protocol.OriginTap, Principal: protocol.PrincipalOwner})
+}
+
+// Tick is the timer's call: no arguments, origin timer, principal system.
+func (g *Gateway) Tick(tool string) (*CallResult, error) {
+	return g.Call(tool, nil, protocol.CallContext{Origin: protocol.OriginTimer, Principal: protocol.PrincipalSystem})
+}
+
+// Ingest is a body one of the owner's devices posted to the ingest
+// endpoint: the body is the tool's arguments, the answer's `data` what the
+// device gets back, with the endpoint's larger bound.
+func (g *Gateway) Ingest(tool string, body map[string]any, client string) (*CallResult, error) {
+	cc := protocol.CallContext{Origin: protocol.OriginDevice, Principal: protocol.PrincipalOwner, Client: client}
+	return g.call(tool, body, cc, protocol.MaxIngestDataBytes+protocol.IngestEnvelopeBytes, protocol.MaxIngestDataBytes)
+}
+
+// Query is a question a device posted to the query endpoint. The gateway
+// only lets a read tool answer one.
+func (g *Gateway) Query(tool string, body map[string]any, client string) (*CallResult, error) {
+	m, err := g.Manifest()
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range m.Tools {
+		if t.Name == tool && t.Effect != protocol.EffectRead {
+			return nil, g.fail("call", "query names the write tool "+tool, nil)
+		}
+	}
+	cc := protocol.CallContext{Origin: protocol.OriginDevice, Principal: protocol.PrincipalOwner, Client: client}
+	return g.Call(tool, body, cc)
+}
+
+func (g *Gateway) call(tool string, args map[string]any, cc protocol.CallContext, limit, maxData int) (*CallResult, error) {
+	m, err := g.Manifest()
+	if err != nil {
+		return nil, err
+	}
+	if args == nil {
+		args = map[string]any{}
+	}
+	req, err := json.Marshal(map[string]any{"protocol": protocol.Version, "tool": tool, "args": args, "context": cc})
+	if err != nil {
+		return nil, g.fail("call", "arguments cannot be encoded: "+err.Error(), nil)
+	}
+	out, err := g.run(g.Timeout, req, limit, "call", tool)
+	if err != nil {
+		return nil, err
+	}
+	var res CallResult
+	if err := json.Unmarshal(out, &res); err != nil {
+		return nil, g.fail("call", "result is not valid JSON: "+err.Error(), nil)
+	}
+	if maxData > 0 && len(res.Data) > maxData {
+		return nil, g.fail("call", fmt.Sprintf("data is more than %d bytes", maxData), nil)
+	}
+	if !res.OK && strings.TrimSpace(res.Error) == "" {
+		res.Error = "the plugin reported a failure without a reason"
+	}
+	if r := []rune(res.Error); len(r) > protocol.MaxErrorChars {
+		res.Error = string(r[:protocol.MaxErrorChars])
+	}
+	// Only views the manifest declares count as changed.
+	var views []string
+	for _, v := range res.Changed {
+		for _, mv := range m.Views {
+			if mv.Name == v && !contains(views, v) {
+				views = append(views, v)
+			}
+		}
+	}
+	res.Changed = views
+	return &res, nil
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
+
+// View draws one of the plugin's views. args are a sheet's arguments, nil
+// for a tile. A view the manifest does not declare, an answer the protocol
+// bounds refuse and a scene that fails scene.Check are errors: the gateway
+// would draw a note saying why in the tile's place.
+func (g *Gateway) View(name string, args map[string]any) (*protocol.ViewResult, error) {
+	m, err := g.Manifest()
+	if err != nil {
+		return nil, err
+	}
+	declared := false
+	for _, v := range m.Views {
+		declared = declared || v.Name == name
+	}
+	if !declared {
+		return nil, g.fail("view", "the manifest declares no view "+name, nil)
+	}
+	var stdin []byte
+	if !g.Legacy {
+		supports := g.Supports
+		if supports == nil {
+			supports = []string{protocol.CapSheet, protocol.CapRich}
+		}
+		stdin, err = json.Marshal(protocol.ViewRequest{Protocol: protocol.Version, View: name, Args: args, Supports: supports})
+		if err != nil {
+			return nil, g.fail("view", "arguments are not JSON: "+err.Error(), nil)
+		}
+	}
+	out, err := g.run(g.Timeout, stdin, protocol.MaxResultBytes, "view", name)
+	if err != nil {
+		return nil, err
+	}
+	var res protocol.ViewResult
+	if err := json.Unmarshal(out, &res); err != nil {
+		return nil, g.fail("view", "result is not valid JSON: "+err.Error(), nil)
+	}
+	if !res.OK {
+		return &res, nil
+	}
+	if err := res.Validate(); err != nil {
+		return nil, g.fail("view", err.Error(), nil)
+	}
+	if problems := scene.Check(res.Root, m); len(problems) > 0 {
+		return nil, g.fail("view", "the scene does not validate: "+strings.Join(problems, "; "), nil)
+	}
+	return &res, nil
+}

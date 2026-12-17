@@ -1,0 +1,106 @@
+{
+  "ok": true,
+  "root": {
+    "axis": "v",
+    "children": [
+      {
+        "axis": "h",
+        "children": [
+          {
+            "axis": "v",
+            "children": [
+              {
+                "style": "label",
+                "tone": "muted",
+                "type": "text",
+                "value": "Open"
+              },
+              {
+                "size": "l",
+                "style": "mono",
+                "type": "text",
+                "value": "2"
+              }
+            ],
+            "gap": 2,
+            "type": "stack"
+          },
+          {
+            "axis": "v",
+            "children": [
+              {
+                "style": "label",
+                "tone": "muted",
+                "type": "text",
+                "value": "Done"
+              },
+              {
+                "size": "l",
+                "style": "mono",
+                "type": "text",
+                "value": "0"
+              }
+            ],
+            "gap": 2,
+            "type": "stack"
+          }
+        ],
+        "gap": 12,
+        "type": "stack"
+      },
+      {
+        "style": "label",
+        "tone": "info",
+        "type": "text",
+        "value": "0 sweeps"
+      },
+      {
+        "actions": [
+          {
+            "effect": "remove",
+            "icon": "check",
+            "id": "done",
+            "label": "Done",
+            "plugin": {
+              "args": {
+                "id": "{{item.ref}}"
+              },
+              "tool": "complete"
+            },
+            "tone": "ok"
+          }
+        ],
+        "compose": {
+          "placeholder": "Add a task",
+          "plugin": {
+            "args": {
+              "text": "{{input.text}}"
+            },
+            "tool": "add"
+          }
+        },
+        "id": "open",
+        "items": [
+          {
+            "id": "t1",
+            "ref": "t1",
+            "title": "Order anvils"
+          },
+          {
+            "id": "t2",
+            "ref": "t2",
+            "title": "Paint the tunnel"
+          }
+        ],
+        "leading": [
+          "done"
+        ],
+        "type": "list"
+      }
+    ],
+    "gap": 8,
+    "type": "stack"
+  },
+  "span": 2,
+  "title": "Acme"
+}

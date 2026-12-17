@@ -1,0 +1,259 @@
+// Package protocol holds the wire types of the Conduit plugin protocol,
+// version 1, as a plugin sees them.
+//
+// Conduit runs a plugin as a short-lived process, once per request:
+//
+//	<plugin> conduit manifest       Manifest on stdout
+//	<plugin> conduit call <tool>    CallRequest on stdin, CallResult on stdout
+//	<plugin> conduit view <name>    ViewRequest on stdin, ViewResult on stdout
+//
+// A tool failure (bad arguments, a switch that is off) is a CallResult with
+// ok false and exit status 0. A non-zero exit means the protocol itself
+// failed; Conduit then reports the end of stderr.
+//
+// The contract is Conduit's docs/plugins.md; the gateway's side of these
+// types is its internal/plugins/protocol.go. This package has no
+// dependencies beyond the standard library.
+package protocol
+
+import "encoding/json"
+
+// Version is the plugin protocol this package speaks.
+const Version = 1
+
+// Environment variables the gateway sets for every run of a plugin.
+const (
+	// EnvPlugin is the plugin's name in the gateway's config.
+	EnvPlugin = "CONDUIT_PLUGIN"
+	// EnvProtocol is the protocol version the gateway speaks.
+	EnvProtocol = "CONDUIT_PLUGIN_PROTOCOL"
+	// EnvDataDir is the plugin's private directory. It is set only for a
+	// config entry with "private_data": true.
+	EnvDataDir = "CONDUIT_PLUGIN_DATA"
+	// EnvGatewayDataDir is the gateway's own data directory. The gateway
+	// does not pass it to a plugin; a person's shell may have it.
+	EnvGatewayDataDir = "CONDUIT_DATA_DIR"
+)
+
+// Bounds the gateway puts on what a plugin declares and returns.
+const (
+	MaxManifestBytes    = 256 << 10
+	MaxResultBytes      = 1 << 20
+	MaxStderrBytes      = 8 << 10
+	MaxTools            = 64
+	MaxViews            = 16
+	MaxDescriptionChars = 1024
+	MaxGuideChars       = 4000
+	MaxSchemaBytes      = 16 << 10
+	MaxErrorChars       = 2000
+	// MaxIngestDataBytes bounds the `data` of an ingest call's answer, which
+	// then has IngestEnvelopeBytes beside it for the rest of the result.
+	MaxIngestDataBytes  = 1 << 20
+	IngestEnvelopeBytes = 64 << 10
+	// MaxIngestBodyBytes is the largest body a config entry may let a device
+	// post to the ingest or query endpoint.
+	MaxIngestBodyBytes = 4 << 20
+	// MaxRequestBytes is what a plugin should be ready to read from stdin:
+	// the largest ingest body plus the request around it.
+	MaxRequestBytes = 5 << 20
+	// MaxDetailChars bounds a view's header detail.
+	MaxDetailChars = 40
+)
+
+// The effects a tool declares.
+const (
+	EffectRead  = "read"
+	EffectWrite = "write"
+)
+
+// Manifest describes the plugin to Conduit.
+type Manifest struct {
+	Protocol    int    `json:"protocol"`
+	Name        string `json:"name"`
+	Version     string `json:"version"`
+	Description string `json:"description"`
+	// Guide is Markdown for the agent: when to use the tools and how the
+	// domain works. Conduit adds it to the owner's system prompt once.
+	Guide string `json:"guide,omitempty"`
+	Tools []Tool `json:"tools"`
+	Views []View `json:"views,omitempty"`
+}
+
+// Tool is one callable operation.
+type Tool struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	// InputSchema is a JSON Schema object for the call's args.
+	InputSchema map[string]any `json:"input_schema"`
+	// Effect is EffectRead (no change to any data) or EffectWrite.
+	Effect string `json:"effect"`
+	// Changes names the views a successful call may change, so Conduit can
+	// redraw the tiles that show them.
+	Changes []string `json:"changes,omitempty"`
+}
+
+// View is a scene the plugin can draw for a rich client.
+type View struct {
+	Name        string `json:"name"`
+	Title       string `json:"title,omitempty"`
+	Description string `json:"description"`
+	// Sheet marks a view that a row or a button of another view opens with
+	// arguments. It is never a tile of its own.
+	Sheet bool `json:"sheet,omitempty"`
+}
+
+// Capabilities a gateway lists in ViewRequest.Supports.
+const (
+	// CapSheet: the gateway opens sheets, so rows may carry `sheet` and
+	// `input_text`.
+	CapSheet = "surface.sheet.v1"
+	// CapRich: the gateway accepts the rich scene additions (a header
+	// detail, row thumbnails and columns, chips, buttons that open sheets,
+	// a ring's centre text, dots). A gateway that does not list it refuses
+	// a scene that has them.
+	CapRich = "surface.rich.v1"
+)
+
+// ViewRequest is what Conduit writes on stdin for `view`. A gateway from
+// before the request existed writes nothing, which reads as the zero value.
+type ViewRequest struct {
+	Protocol int    `json:"protocol"`
+	View     string `json:"view"`
+	// Args are the arguments of a sheet view, from the row that opened it.
+	Args map[string]any `json:"args,omitempty"`
+	// Supports names what the gateway can do with the scene beyond
+	// protocol 1 as first written.
+	Supports []string `json:"supports,omitempty"`
+}
+
+// Has reports whether the gateway listed a capability.
+func (r ViewRequest) Has(capability string) bool {
+	for _, s := range r.Supports {
+		if s == capability {
+			return true
+		}
+	}
+	return false
+}
+
+// CallRequest is what Conduit writes on stdin for `call`.
+type CallRequest struct {
+	Protocol int             `json:"protocol"`
+	Tool     string          `json:"tool"`
+	Args     json.RawMessage `json:"args"`
+	Context  CallContext     `json:"context"`
+}
+
+// The origins of a call.
+const (
+	OriginAgent  = "agent"  // a model turn
+	OriginTap    = "tap"    // the owner's gesture on a tile, no model involved
+	OriginCLI    = "cli"    // `conduit plugins call`, or the plugin's own command line
+	OriginDevice = "device" // one of the owner's devices, through the ingest or query endpoint
+	OriginTimer  = "timer"  // the gateway's timer (the config entry's `tick`)
+)
+
+// Origins lists every origin the protocol knows.
+var Origins = []string{OriginAgent, OriginTap, OriginCLI, OriginDevice, OriginTimer}
+
+// KnownOrigin reports whether s is one of Origins.
+func KnownOrigin(s string) bool {
+	for _, o := range Origins {
+		if o == s {
+			return true
+		}
+	}
+	return false
+}
+
+// The principals of a call.
+const (
+	PrincipalOwner  = "owner"
+	PrincipalSystem = "system"
+)
+
+// CallContext says who is calling and from where.
+//
+// The gateway is the only thing that fills it in honestly. Any program
+// that runs as the gateway's user can start the plugin with a context of
+// its own, so an origin check keeps a well-behaved caller in its lane; it
+// is not a wall between two programs of one user.
+type CallContext struct {
+	Origin    string `json:"origin,omitempty"`
+	Principal string `json:"principal,omitempty"`
+	// Client names the device behind an OriginDevice call: the client name
+	// of the token it posted with.
+	Client string `json:"client,omitempty"`
+	// Interactive is true for an agent turn a person is in now. The
+	// gateway leaves it out of every other turn (a scheduled turn, a
+	// heartbeat, a wake, their sub-agents) and of every other origin; a
+	// gateway from before the mark never sends it. See Attended.
+	Interactive *bool `json:"interactive,omitempty"`
+}
+
+// Attended reports whether a person is watching this call.
+//
+// A tap, the command line and a device are the owner's own hand. The timer
+// is nobody. For the agent it is what the gateway said; when it said
+// nothing, turnsMarked decides: true means the gateway marks the turns a
+// person is in, so a turn with no mark is unattended, and false (a gateway
+// from before the mark) counts the turn as attended.
+func (c CallContext) Attended(turnsMarked bool) bool {
+	switch c.Origin {
+	case OriginAgent:
+		if c.Interactive != nil {
+			return *c.Interactive
+		}
+		return !turnsMarked
+	case OriginTimer:
+		return false
+	}
+	return true
+}
+
+// Marked is the interactive flag as an access log should keep it: what the
+// gateway said, or what its silence means when it marks turns. It is nil
+// when nothing is known.
+func (c CallContext) Marked(turnsMarked bool) *bool {
+	if c.Interactive == nil && !turnsMarked {
+		return nil
+	}
+	attended := c.Attended(turnsMarked)
+	return &attended
+}
+
+// CallResult is what the plugin writes on stdout for `call`.
+type CallResult struct {
+	OK bool `json:"ok"`
+	// Content is Markdown for the model (and, through it, a person).
+	Content string `json:"content,omitempty"`
+	// Data is the structured result. It is what a device gets back from
+	// the ingest and query endpoints.
+	Data any `json:"data,omitempty"`
+	// Error is a short sentence saying what went wrong, when OK is false.
+	Error string `json:"error,omitempty"`
+	// Changed names the views this call changed.
+	Changed []string `json:"changed,omitempty"`
+	// NextTickSeconds asks the gateway to run the entry's timer this many
+	// seconds after the call returns instead of at its interval. The
+	// gateway keeps it between 5 seconds and the entry's every_seconds;
+	// zero leaves the timer alone.
+	NextTickSeconds float64 `json:"next_tick_seconds,omitempty"`
+}
+
+// ViewResult is what the plugin writes on stdout for `view`.
+type ViewResult struct {
+	OK    bool   `json:"ok"`
+	Title string `json:"title,omitempty"`
+	// Root is the scene's root node in Conduit's surface vocabulary.
+	Root any `json:"root,omitempty"`
+	// Span is how many columns wide the tile starts on a wide layout, 1 to 4.
+	Span int `json:"span,omitempty"`
+	// Detail is a short line for the right of the tile's header, at most
+	// MaxDetailChars characters on one line.
+	Detail string `json:"detail,omitempty"`
+	// Column is the column of a wide page of this plugin's tiles the tile
+	// stacks in, 1 to 4.
+	Column int    `json:"column,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
