@@ -60,6 +60,8 @@ var (
 	Uploaders = []string{protocol.OriginDevice, protocol.OriginCLI}
 	// Editors may change what the plugin plans, but not by a tap.
 	Editors = []string{protocol.OriginAgent, protocol.OriginCLI, protocol.OriginDevice}
+	// Exporters hand data out as a file: the agent and the command line.
+	Exporters = []string{protocol.OriginAgent, protocol.OriginCLI}
 	// TimerOnly is the gateway's timer, and the command line to try it.
 	TimerOnly = []string{protocol.OriginTimer, protocol.OriginCLI}
 	// CLIOnly is a person at a terminal.

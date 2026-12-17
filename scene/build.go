@@ -48,6 +48,12 @@ func HStack(gap int, children ...Node) Node {
 	return Node{"type": "stack", "axis": "h", "gap": gap, "align": "center", "children": compact(children)}
 }
 
+// Row lays children out in a row without centring them on its line: each
+// keeps its own height from the top.
+func Row(gap int, children ...Node) Node {
+	return Node{"type": "stack", "axis": "h", "gap": gap, "children": compact(children)}
+}
+
 // Grid lays children out in columns. A home tile caps a grid at two
 // columns; for a row of three or more small figures use Figures.
 func Grid(columns int, children ...Node) Node {
@@ -144,9 +150,17 @@ func Figure(name, value, unit, sub string) Node {
 	return VStack(2, With(Label(name), "tone", "muted"), With(Text(value, "mono"), "size", "l"), Caption(sub))
 }
 
-// Symbol gives a Figure a symbol beside its name and draws both it and the
-// value in a tone.
+// Symbol gives a Figure or a Metric a symbol beside its name and draws
+// both it and the value in a tone. A rich addition on a Metric: Plain
+// leaves out a symbol an older gateway does not know.
 func Symbol(fig Node, icon, tone string) Node {
+	if fig["type"] == "metric" {
+		fig["icon"] = icon
+		if tone != "" {
+			fig["tone"] = tone
+		}
+		return fig
+	}
 	kids, _ := fig["children"].([]Node)
 	if len(kids) < 2 {
 		return fig

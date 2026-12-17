@@ -240,3 +240,25 @@ func protocolOf(t *testing.T, out string) int {
 	}
 	return m.Protocol
 }
+
+func TestArgsMap(t *testing.T) {
+	p, _ := sample()
+	c := &Call{Plugin: p, Tool: &p.Tools[1]}
+	for raw, want := range map[string]string{
+		``:        "",
+		`null`:    "",
+		`{"n":2}`: "",
+		`{"m":2}`: `unknown argument "m"`,
+		`[1]`:     "must be a JSON object",
+		`{"n":`:   "bad arguments",
+	} {
+		c.Args = json.RawMessage(raw)
+		args, err := c.ArgsMap()
+		switch {
+		case want == "" && (err != nil || args == nil):
+			t.Errorf("%q: %v", raw, err)
+		case want != "" && (err == nil || !strings.Contains(err.Error(), want)):
+			t.Errorf("%q: want %q, got %v", raw, want, err)
+		}
+	}
+}

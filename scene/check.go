@@ -353,9 +353,8 @@ func (c *checker) call(raw any, path string, allowed []string, fields map[string
 		}
 		for _, tpl := range templateRe.FindAllString(s, -1) {
 			if f := formArgRe.FindStringSubmatch(tpl); f != nil && fields[f[1]] {
-				if s != tpl {
-					c.bad(path, "argument %s: %s must be the whole argument", k, tpl)
-				}
+				// A field may be the whole argument or part of one
+				// ("{{form.from}}-{{form.to}}"): the gateway fills in both.
 				used[f[1]] = true
 				continue
 			}

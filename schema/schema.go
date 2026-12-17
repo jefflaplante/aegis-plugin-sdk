@@ -20,9 +20,19 @@ func Object(props map[string]any, required ...string) map[string]any {
 // None is the schema of a tool that takes no arguments.
 func None() map[string]any { return Object(nil) }
 
-// String is a string, or one of enum when any are given.
+// typed is a property of a type; an empty description is left out.
+func typed(kind, desc string) map[string]any {
+	p := map[string]any{"type": kind}
+	if desc != "" {
+		p["description"] = desc
+	}
+	return p
+}
+
+// String is a string, or one of enum when any are given. Here and below
+// an empty description is left out of the schema.
 func String(desc string, enum ...string) map[string]any {
-	p := map[string]any{"type": "string", "description": desc}
+	p := typed("string", desc)
 	if len(enum) > 0 {
 		p["enum"] = enum
 	}
@@ -31,22 +41,24 @@ func String(desc string, enum ...string) map[string]any {
 
 // Integer is a whole number.
 func Integer(desc string) map[string]any {
-	return map[string]any{"type": "integer", "description": desc}
+	return typed("integer", desc)
 }
 
 // Number is a number.
 func Number(desc string) map[string]any {
-	return map[string]any{"type": "number", "description": desc}
+	return typed("number", desc)
 }
 
 // Boolean is true or false.
 func Boolean(desc string) map[string]any {
-	return map[string]any{"type": "boolean", "description": desc}
+	return typed("boolean", desc)
 }
 
 // Array is a list of items.
 func Array(desc string, items map[string]any) map[string]any {
-	return map[string]any{"type": "array", "description": desc, "items": items}
+	p := typed("array", desc)
+	p["items"] = items
+	return p
 }
 
 // Strings is a list of strings.
@@ -57,7 +69,7 @@ func Strings(desc string) map[string]any {
 // AnyObject is an object whose fields the description spells out, for a
 // body too varied for a schema (a device's sync upload).
 func AnyObject(desc string) map[string]any {
-	return map[string]any{"type": "object", "description": desc}
+	return typed("object", desc)
 }
 
 // With returns a copy of a property with more keywords set, such as

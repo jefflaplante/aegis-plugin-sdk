@@ -7,6 +7,21 @@ import "encoding/json"
 var RichIcons = []string{"flame", "fork", "drop", "cup", "pill", "scale", "target", "calendar",
 	"dumbbell", "trophy", "timer", "chart-up", "bolt", "leaf"}
 
+// ActionIcons are the symbols of buttons. As an `icon` node, or the `icon`
+// of a metric, they are a rich addition too: an older gateway knows them
+// only on a button and a list row.
+var ActionIcons = []string{"play", "pause", "stop", "next", "previous", "heart", "heart-fill", "playlist-add",
+	"speaker", "speaker-mute", "shuffle", "move", "group", "plus", "minus"}
+
+func actionIcon(name string) bool {
+	for _, n := range ActionIcons {
+		if n == name {
+			return true
+		}
+	}
+	return false
+}
+
 // plainIcon is what a row shows where an older gateway has no such symbol.
 var plainIcon = map[string]string{"pill": "bujo-task", "trophy": "star", "fork": "clock"}
 
@@ -61,7 +76,7 @@ func plainNode(x any, sheets bool) {
 	if kids, ok := n["children"].([]any); ok {
 		n["children"] = plainChildren(kids, sheets)
 	}
-	if name, _ := n["icon"].(string); n["type"] == "metric" && richIcon(name) {
+	if name, _ := n["icon"].(string); n["type"] == "metric" && (richIcon(name) || actionIcon(name)) {
 		delete(n, "icon")
 	}
 	switch n["type"] {
@@ -135,7 +150,7 @@ func plainChildren(kids []any, sheets bool) []any {
 		}
 		flush()
 		if m != nil && m["type"] == "icon" {
-			if name, _ := m["name"].(string); richIcon(name) {
+			if name, _ := m["name"].(string); richIcon(name) || actionIcon(name) {
 				continue
 			}
 		}

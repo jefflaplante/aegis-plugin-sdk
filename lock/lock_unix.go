@@ -22,6 +22,10 @@ import (
 // cannot get the lock says so itself instead of being killed.
 const DefaultWait = 10 * time.Second
 
+// NoWait, as Acquire's wait, tries once and answers ErrBusy when another
+// process holds the lock.
+const NoWait = time.Nanosecond
+
 // ErrBusy is returned when another process held the lock for the whole
 // wait.
 var ErrBusy = errors.New("busy: another process is still using it")
@@ -35,7 +39,8 @@ var ErrBusy = errors.New("busy: another process is still using it")
 // exist is not locked: there is nothing in it to protect yet.
 //
 // wait bounds the time spent waiting for another holder; zero is
-// DefaultWait and a negative value waits for as long as it takes.
+// DefaultWait, NoWait tries once, and a negative value waits for as long
+// as it takes.
 func Acquire(path string, wait time.Duration) (unlock func(), err error) {
 	if wait == 0 {
 		wait = DefaultWait

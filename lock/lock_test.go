@@ -24,6 +24,9 @@ func TestAcquire(t *testing.T) {
 		if waited := time.Since(start); waited < 100*time.Millisecond || waited > 2*time.Second {
 			t.Errorf("waited %s", waited)
 		}
+		if _, err := Acquire(path, NoWait); !errors.Is(err, ErrBusy) {
+			t.Fatalf("%s: NoWait on a held lock should be busy, got %v", path, err)
+		}
 		unlock()
 		again, err := Acquire(path, 100*time.Millisecond)
 		if err != nil {

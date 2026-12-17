@@ -10,6 +10,10 @@ import (
 // DefaultWait is how long Acquire waits when given no time of its own.
 const DefaultWait = 10 * time.Second
 
+// NoWait, as Acquire's wait, tries once and answers ErrBusy when another
+// process holds the lock.
+const NoWait = time.Nanosecond
+
 // ErrBusy is returned when another process held the lock for the whole
 // wait.
 var ErrBusy = errors.New("busy: another process is still using it")

@@ -111,6 +111,28 @@ func TestPlain(t *testing.T) {
 	}
 }
 
+func TestPlainDropsActionIconNodes(t *testing.T) {
+	out, err := Plain(VStack(4, Icon("speaker", "s", ""), Icon("sun", "s", ""),
+		Symbol(Metric("Load", "3", "", ""), "dumbbell", "ok"),
+		RoundButton("p", "Play", "play", "complete", map[string]any{"id": "t1"})), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(out)
+	if s := string(raw); strings.Contains(s, "speaker") || strings.Contains(s, "dumbbell") || !strings.Contains(s, "sun") || !strings.Contains(s, `"icon":"play"`) {
+		t.Errorf("got %s", s)
+	}
+}
+
+func TestFormFieldInsideAnArgument(t *testing.T) {
+	b := With(Button("quiet", "Quiet hours", "add", map[string]any{"text": "{{form.from}}-{{form.to}}"}),
+		"form", map[string]any{"title": "Quiet", "fields": []Node{
+			{"name": "from", "label": "From", "kind": "time"}, {"name": "to", "label": "To", "kind": "time"}}})
+	if got := problems(t, b); got != "" {
+		t.Errorf("problems:\n%s", got)
+	}
+}
+
 func TestNoSheets(t *testing.T) {
 	out, err := NoSheets(VStack(4, SheetButton("a", "Open", "task", nil), Chip("x", "ok"),
 		List("l", With(Item("t1", "A"), "sheet", Sheet("task", nil)))))
