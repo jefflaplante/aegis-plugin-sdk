@@ -260,7 +260,9 @@ func (p *Plugin) view(name string) *View {
 	return nil
 }
 
-// Manifest describes the plugin to the gateway.
+// Manifest describes the plugin to the gateway. Its tools are the plugin's
+// own and the `paths` tool when the plugin reports its paths: a program
+// that builds its command line from its tools reads them here.
 func (p *Plugin) Manifest() protocol.Manifest {
 	m := protocol.Manifest{Protocol: protocol.Version, Name: p.Name, Version: p.Version,
 		Description: p.Description, Guide: p.Guide}
