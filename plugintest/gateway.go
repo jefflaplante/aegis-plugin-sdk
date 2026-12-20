@@ -230,6 +230,21 @@ func (g *Gateway) Manifest() (*protocol.Manifest, error) {
 	return m, nil
 }
 
+// Version asserts the plugin reports want, failing the test with a diff
+// when it does not. A build from a stale directory answers with the old
+// version, and everything that passes afterwards is about the wrong
+// binary — assert before asserting anything else.
+func (g *Gateway) Version(t testing.TB, want string) {
+	t.Helper()
+	m, err := g.Manifest()
+	if err != nil {
+		t.Fatalf("manifest: %v", err)
+	}
+	if m.Version != want {
+		t.Fatalf("plugin version is %q, want %q — rebuild and install before testing", m.Version, want)
+	}
+}
+
 // Call runs one of the plugin's tools with the context a gateway would
 // give it. A tool failure is a result with OK false; an error is a
 // protocol failure (*Error).

@@ -95,9 +95,17 @@ type Tool struct {
 	// succeeds without naming what it changed is taken to have changed
 	// these.
 	Changes []string
-	// Origins lists who may call the tool; nil is anyone. The check is the
-	// plugin's to make: the gateway passes every origin through.
+	// Origins lists who may call the tool; nil is anyone. The gateway
+	// refuses a call from an origin the tool does not list before the
+	// plugin runs, and Call checks again itself, so a tool stays gated
+	// even under a gateway that predates the field. Use the origin sets
+	// above.
 	Origins []string
+	// DataInMessage asks the gateway to render the call's `data` for the
+	// model alongside the text, for tools whose useful answer lives in
+	// the structured result (a search's hits, a day's totals). It does
+	// not excuse an empty text: the text is still what a person reads.
+	DataInMessage bool
 	// Arg names the argument the plugin's own command line also takes as
 	// its first plain argument (`acme complete <id>`), for a program that
 	// builds its commands from its tools. The protocol does not use it.
@@ -110,7 +118,8 @@ func (t *Tool) wire() protocol.Tool {
 	if input == nil {
 		input = schema.None()
 	}
-	return protocol.Tool{Name: t.Name, Description: t.Description, InputSchema: input, Effect: t.Effect, Changes: t.Changes}
+	return protocol.Tool{Name: t.Name, Description: t.Description, InputSchema: input, Effect: t.Effect, Changes: t.Changes,
+		DataInMessage: t.DataInMessage, Origins: t.Origins}
 }
 
 // View is one view of the plugin: a home tile, or a sheet.

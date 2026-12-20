@@ -1,6 +1,7 @@
 package protocol
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
@@ -75,5 +76,42 @@ func TestViewResultValidate(t *testing.T) {
 		if err := v.Validate(); err == nil {
 			t.Errorf("accepted %+v", v)
 		}
+	}
+}
+
+func TestAttendedMarkOverrides(t *testing.T) {
+	// The gateway's own judgement wins when present: the timer is never
+	// attended, the owner's hands always are, whatever the origin rules say.
+	if cc := (CallContext{Origin: OriginTimer, AttendedMark: yes()}); !cc.Attended(false) {
+		t.Error("attended mark true must win over the timer's false")
+	}
+	if cc := (CallContext{Origin: OriginTap, AttendedMark: no()}); cc.Attended(false) {
+		t.Error("attended mark false must win over the tap's true")
+	}
+	// Without a mark the old rules hold.
+	if cc := (CallContext{Origin: OriginTimer, Interactive: nil}); cc.Attended(false) {
+		t.Error("timer without a mark is unattended")
+	}
+}
+
+func TestToolWireFields(t *testing.T) {
+	data, err := json.Marshal(Tool{Name: "list", DataInMessage: true, Origins: []string{OriginTap, OriginCLI}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(data, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["data_in_message"] != true || m["origins"] == nil {
+		t.Fatalf("wire fields missing: %s", data)
+	}
+	// A manifest from a gateway that predates the fields still decodes.
+	var tool Tool
+	if err := json.Unmarshal([]byte(`{"name":"list","effect":"read"}`), &tool); err != nil {
+		t.Fatal(err)
+	}
+	if tool.DataInMessage || tool.Origins != nil {
+		t.Error("zero values leaked into a decoded old manifest")
 	}
 }

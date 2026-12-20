@@ -90,6 +90,18 @@ type Tool struct {
 	// Changes names the views a successful call may change, so Conduit can
 	// redraw the tiles that show them.
 	Changes []string `json:"changes,omitempty"`
+	// DataInMessage asks Conduit to render the call's `data` for the model
+	// alongside the text. Set it on tools whose useful answer lives in the
+	// structured result (a search's hits, a day's totals): without it, a
+	// tool that returns only a count in the text leaves the model blind.
+	// The text still carries everything a caller reads; this only adds
+	// the JSON.
+	DataInMessage bool `json:"data_in_message,omitempty"`
+	// Origins is who may call the tool, as origin names (see the origin
+	// constants). Empty or nil lets anyone call. Conduit refuses a call
+	// from an origin the tool does not list before the plugin runs, and
+	// the plugin checks again itself.
+	Origins []string `json:"origins,omitempty"`
 }
 
 // View is a scene the plugin can draw for a rich client.
@@ -189,6 +201,15 @@ type CallContext struct {
 	// heartbeat, a wake, their sub-agents) and of every other origin; a
 	// gateway from before the mark never sends it. See Attended.
 	Interactive *bool `json:"interactive,omitempty"`
+	// AttendedMark is what the gateway itself judged, for origins it runs
+	// without a model: the timer is never attended. It is also true for
+	// the owner's taps, the command line and the owner's devices, which
+	// the older field's rules cover; a gateway may send it for those so
+	// the plugin need not re-derive them. Absent (nil) means the plugin
+	// decides from Origin as before, and a gateway from before the field
+	// never sends it. (Named AttendedMark, not Attended: the struct also
+	// has the Attended method.) See Attended.
+	AttendedMark *bool `json:"attended,omitempty"`
 }
 
 // Attended reports whether a person is watching this call.
@@ -199,6 +220,9 @@ type CallContext struct {
 // person is in, so a turn with no mark is unattended, and false (a gateway
 // from before the mark) counts the turn as attended.
 func (c CallContext) Attended(turnsMarked bool) bool {
+	if c.AttendedMark != nil {
+		return *c.AttendedMark
+	}
 	switch c.Origin {
 	case OriginAgent:
 		if c.Interactive != nil {

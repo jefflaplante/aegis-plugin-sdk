@@ -130,6 +130,9 @@ func (s Spec) Report(flagValue, version string, markers ...string) *pathsreport.
 	case !s.PluginData && !r.AsPlugin():
 		r.Note("%[1]s does not read $%[2]s: the Conduit plugin uses the %[3]s in its config entry's env, else the default of the user the gateway runs as. `conduit plugins call %[1]s paths` shows the plugin's own answer.",
 			s.Tool, protocol.EnvDataDir, s.env())
+	case s.PluginData && !r.AsPlugin() && os.Getenv(s.env()) == "":
+		r.Note("This is the shared default location, not the gateway's private store: a run under Conduit uses $%s instead, and a store written here becomes a second store. For hand runs, set --%s or $%s.",
+			protocol.EnvDataDir, s.flag(), s.env())
 	}
 
 	cands := []pathsreport.Candidate{{Path: s.DefaultDir(), Why: "default location"}}
