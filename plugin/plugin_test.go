@@ -262,3 +262,25 @@ func TestArgsMap(t *testing.T) {
 		}
 	}
 }
+
+func TestManifestCarriesOriginsAndData(t *testing.T) {
+	p, _ := sample()
+	p.Tools[0].DataInMessage = true
+	m := p.Manifest()
+	byName := map[string]protocol.Tool{}
+	for _, tool := range m.Tools {
+		byName[tool.Name] = tool
+	}
+	if !byName["read"].DataInMessage || byName["write"].DataInMessage {
+		t.Errorf("data_in_message: %+v", m.Tools)
+	}
+	if strings.Join(byName["mine"].Origins, ",") != "tap,cli" || byName["read"].Origins != nil {
+		t.Errorf("origins: %+v", m.Tools)
+	}
+	// An empty, non-nil list is anyone, as the gateway reads it once the
+	// wire has dropped it.
+	p.Tools[2].Origins = []string{}
+	if res, _ := p.Call("mine", nil, protocol.CallContext{Origin: "agent"}); !res.OK {
+		t.Errorf("an empty origins list refused the agent: %+v", res)
+	}
+}

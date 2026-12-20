@@ -68,3 +68,22 @@ func TestReport(t *testing.T) {
 		t.Errorf("no warning about private_data:\n%s", text)
 	}
 }
+
+func TestReportSharedDefaultNote(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("ACME_DIR", "")
+	t.Setenv(protocol.EnvDataDir, "")
+	t.Setenv(protocol.EnvPlugin, "")
+	private := Spec{Tool: "acme", PluginData: true}
+	const note = "shared default location"
+	if text := private.Report("", "1").Text(); !strings.Contains(text, note) || !strings.Contains(text, "set --dir or $ACME_DIR") {
+		t.Errorf("a hand run at the default should say so:\n%s", text)
+	}
+	if text := private.Report("/flag", "1").Text(); strings.Contains(text, note) {
+		t.Errorf("a run with --dir is not at the default:\n%s", text)
+	}
+	t.Setenv("ACME_DIR", "/own")
+	if text := private.Report("", "1").Text(); strings.Contains(text, note) {
+		t.Errorf("a run with $ACME_DIR is not at the default:\n%s", text)
+	}
+}

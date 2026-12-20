@@ -90,6 +90,18 @@ type Tool struct {
 	// Changes names the views a successful call may change, so Conduit can
 	// redraw the tiles that show them.
 	Changes []string `json:"changes,omitempty"`
+	// DataInMessage asks Conduit to render the call's `data` for the model
+	// alongside the text. Set it on tools whose useful answer lives in the
+	// structured result (a search's hits, a day's totals): without it, a
+	// tool that returns only a count in the text leaves the model blind.
+	// The text still carries everything a caller reads; this only adds
+	// the JSON.
+	DataInMessage bool `json:"data_in_message,omitempty"`
+	// Origins is who may call the tool, as origin names (see the origin
+	// constants). Empty lets anyone call. Conduit refuses a call
+	// from an origin the tool does not list before the plugin runs, and
+	// the plugin checks again itself.
+	Origins []string `json:"origins,omitempty"`
 }
 
 // View is a scene the plugin can draw for a rich client.
@@ -157,6 +169,44 @@ const (
 var Origins = []string{OriginAgent, OriginTap, OriginCLI, OriginDevice, OriginTimer}
 
 // KnownOrigin reports whether s is one of Origins.
+// OriginAllowed reports whether origin may call a tool that lists
+// origins. An empty list lets anyone call.
+func OriginAllowed(origins []string, origin string) bool {
+	if len(origins) == 0 {
+		return true
+	}
+	for _, o := range origins {
+		if o == origin {
+			return true
+		}
+	}
+	return false
+}
+
+// OriginRefusal is the tool failure for a call from an origin the tool
+// does not list, in the same words whichever side refuses it, the plugin
+// or the gateway. The agent is told it is final, so it does not try
+// another way.
+func OriginRefusal(tool, origin string) string {
+	if origin == OriginAgent {
+		return tool + " is the owner's to use: it is not available to the agent. This is final; do not look for another way. Say what you would change and let the owner do it."
+	}
+	return tool + " may not be called from origin " + origin
+}
+
+// AttendedFor is the attended mark a gateway sends for a call from
+// origin: the owner's taps, command line and devices are attended, the
+// timer is not, and an agent turn is when a person is in it now.
+func AttendedFor(origin string, interactive bool) bool {
+	switch origin {
+	case OriginTap, OriginCLI, OriginDevice:
+		return true
+	case OriginAgent:
+		return interactive
+	}
+	return false
+}
+
 func KnownOrigin(s string) bool {
 	for _, o := range Origins {
 		if o == s {
@@ -189,6 +239,14 @@ type CallContext struct {
 	// heartbeat, a wake, their sub-agents) and of every other origin; a
 	// gateway from before the mark never sends it. See Attended.
 	Interactive *bool `json:"interactive,omitempty"`
+	// AttendedMark is the gateway's own judgement of whether a person is
+	// behind the call, for any origin: an agent turn a person is in now,
+	// the owner's taps, devices and command line are attended; the timer
+	// and every unattended agent turn are not. Attended takes it first.
+	// Absent (nil) means the plugin decides from Origin and Interactive
+	// as before; a gateway from before the field never sends it. (Named
+	// AttendedMark, not Attended: the struct also has the Attended method.)
+	AttendedMark *bool `json:"attended,omitempty"`
 }
 
 // Attended reports whether a person is watching this call.
@@ -199,6 +257,9 @@ type CallContext struct {
 // person is in, so a turn with no mark is unattended, and false (a gateway
 // from before the mark) counts the turn as attended.
 func (c CallContext) Attended(turnsMarked bool) bool {
+	if c.AttendedMark != nil {
+		return *c.AttendedMark
+	}
 	switch c.Origin {
 	case OriginAgent:
 		if c.Interactive != nil {

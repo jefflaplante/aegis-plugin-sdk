@@ -66,9 +66,18 @@ if err := p.Main(args, os.Stdin, os.Stdout); err != nil {
 So that plugins do not drift again, these are the same everywhere:
 
 - **Who may call a tool.** `Tool.Origins` lists the origins (`agent`, `tap`,
-  `cli`, `device`, `timer`); nil is anyone. A call with no origin is the
-  command line; an origin the protocol does not have is refused. The origin is
-  the gateway's word, not a security boundary between two programs of one user.
+  `cli`, `device`, `timer`); empty is anyone. The list goes out in the
+  manifest, so a current gateway refuses another origin before the plugin
+  runs; the plugin checks again, for older gateways. A call with no origin is
+  the command line; an origin the protocol does not have is refused, and so is
+  a manifest that names one. The origin is the gateway's word, not a security
+  boundary between two programs of one user.
+- **Whether anyone is there.** `Call.Attended()` takes the gateway's
+  `attended` mark when it sends one, and otherwise decides from the origin
+  and the agent turn's `interactive` mark.
+- **Structured results for the model.** `Tool.DataInMessage` asks the gateway
+  to show the model the call's `data` beside its text, for a tool whose answer
+  lives in the data (a search's hits). The text is still what a person reads.
 - **Arguments are decoded strictly.** An argument the tool does not have is an
   error the caller is told about.
 - **Tool failure or protocol failure.** `plugin.Failf` and errors made with
@@ -94,6 +103,7 @@ func TestScenes(t *testing.T) {
 
 func TestThroughGateway(t *testing.T) {
     g := &plugintest.Gateway{Path: plugintest.Build(t, "./cmd/acme"), Name: "acme", DataDir: t.TempDir()}
+    g.Version(t, acme.Version)     // a stale build fails here, not later
     res, err := g.Agent("add", map[string]any{"text": "Order anvils"}, true)
     // ...
 }

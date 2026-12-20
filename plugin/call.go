@@ -110,11 +110,8 @@ func (p *Plugin) Call(name string, args json.RawMessage, ctx protocol.CallContex
 	if t == nil {
 		return Failf("%s has no tool named %q", p.Name, name), nil
 	}
-	if !allowed(t.Origins, ctx.Origin) {
-		if ctx.Origin == protocol.OriginAgent {
-			return Failf("%s is the owner's to use: it is not available to the agent. This is final; do not look for another way. Say what you would change and let the owner do it.", name), nil
-		}
-		return Failf("%s may not be called from origin %s", name, ctx.Origin), nil
+	if !protocol.OriginAllowed(t.Origins, ctx.Origin) {
+		return Failf("%s", protocol.OriginRefusal(name, ctx.Origin)), nil
 	}
 	c := &Call{Plugin: p, Tool: t, Args: args, Context: ctx}
 	if ctx.Origin == protocol.OriginAgent && t.Name != PathsTool && p.AgentGate != nil {

@@ -102,6 +102,11 @@ func (m *Manifest) Validate(name string) error {
 				return fmt.Errorf("tool %s: changes names unknown view %q", t.Name, c)
 			}
 		}
+		for _, o := range t.Origins {
+			if !KnownOrigin(o) {
+				return fmt.Errorf("tool %s: origins names unknown origin %q", t.Name, o)
+			}
+		}
 	}
 	return nil
 }

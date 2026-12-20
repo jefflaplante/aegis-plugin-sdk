@@ -87,6 +87,7 @@ func TestThroughGateway(t *testing.T) {
 		t.Skip("builds the example")
 	}
 	g := &plugintest.Gateway{Path: plugintest.Build(t, "./cmd/acme"), Name: "acme", DataDir: t.TempDir()}
+	g.Version(t, acme.Version)
 	m, err := g.Manifest()
 	if err != nil {
 		t.Fatal(err)
@@ -112,6 +113,15 @@ func TestThroughGateway(t *testing.T) {
 	}
 	if res, err = g.Tick("sweep"); err != nil || res.NextTickSeconds != 3600 {
 		t.Fatalf("tick: %+v %v", res, err)
+	}
+	// The gateway refuses an origin the tool does not list before the
+	// plugin runs; one from before manifest origins leaves it to the plugin.
+	if res, err = g.Agent("clear", nil, true); err != nil || res.OK || !strings.Contains(res.Error, "This is final") {
+		t.Fatalf("the agent on an owner's tool: %+v %v", res, err)
+	}
+	old := &plugintest.Gateway{Path: g.Path, Name: "acme", DataDir: g.DataDir, Unmarked: true}
+	if res, err = old.Agent("clear", nil, true); err != nil || res.OK || !strings.Contains(res.Error, "This is final") {
+		t.Fatalf("the plugin's own check: %+v %v", res, err)
 	}
 	paths, err := g.Agent("paths", nil, false)
 	if err != nil || !strings.Contains(paths.Content, g.DataDir) {

@@ -50,6 +50,12 @@ type Gateway struct {
 	// Supports is what the gateway lists in a view request. Nil is both
 	// capabilities of a current gateway.
 	Supports []string
+	// Unmarked makes the gateway one from before manifest origins and the
+	// attended mark: it runs a call whatever origins the tool lists, and
+	// sends no attended mark. A current gateway refuses a call from an
+	// origin the tool does not list without running the plugin, and sends
+	// protocol.AttendedFor unless the context already carries a mark.
+	Unmarked bool
 
 	manifest *protocol.Manifest
 }
@@ -230,6 +236,21 @@ func (g *Gateway) Manifest() (*protocol.Manifest, error) {
 	return m, nil
 }
 
+// Version asserts the plugin reports want, failing the test with a diff
+// when it does not. A build from a stale directory answers with the old
+// version, and everything that passes afterwards is about the wrong
+// binary — assert before asserting anything else.
+func (g *Gateway) Version(t testing.TB, want string) {
+	t.Helper()
+	m, err := g.Manifest()
+	if err != nil {
+		t.Fatalf("manifest: %v", err)
+	}
+	if m.Version != want {
+		t.Fatalf("plugin version is %q, want %q — rebuild and install before testing", m.Version, want)
+	}
+}
+
 // Call runs one of the plugin's tools with the context a gateway would
 // give it. A tool failure is a result with OK false; an error is a
 // protocol failure (*Error).
@@ -284,6 +305,17 @@ func (g *Gateway) call(tool string, args map[string]any, cc protocol.CallContext
 	m, err := g.Manifest()
 	if err != nil {
 		return nil, err
+	}
+	if !g.Unmarked {
+		for _, mt := range m.Tools {
+			if mt.Name == tool && !protocol.OriginAllowed(mt.Origins, cc.Origin) {
+				return &CallResult{OK: false, Error: protocol.OriginRefusal(tool, cc.Origin)}, nil
+			}
+		}
+		if cc.AttendedMark == nil {
+			attended := protocol.AttendedFor(cc.Origin, cc.Interactive != nil && *cc.Interactive)
+			cc.AttendedMark = &attended
+		}
 	}
 	if args == nil {
 		args = map[string]any{}

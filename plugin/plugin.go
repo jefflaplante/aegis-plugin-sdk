@@ -45,7 +45,7 @@ const (
 // Result is the answer to a call.
 type Result = protocol.CallResult
 
-// Sets of origins for Tool.Origins. A nil set lets anyone call.
+// Sets of origins for Tool.Origins. An empty set lets anyone call.
 var (
 	// Anyone may call: the agent, the owner's taps, the command line, the
 	// owner's devices and the timer.
@@ -95,9 +95,17 @@ type Tool struct {
 	// succeeds without naming what it changed is taken to have changed
 	// these.
 	Changes []string
-	// Origins lists who may call the tool; nil is anyone. The check is the
-	// plugin's to make: the gateway passes every origin through.
+	// Origins lists who may call the tool; empty is anyone. The gateway
+	// refuses a call from an origin the tool does not list before the
+	// plugin runs, and Call checks again itself, so a tool stays gated
+	// even under a gateway that predates the field. Use the origin sets
+	// above.
 	Origins []string
+	// DataInMessage asks the gateway to render the call's `data` for the
+	// model alongside the text, for tools whose useful answer lives in
+	// the structured result (a search's hits, a day's totals). It does
+	// not excuse an empty text: the text is still what a person reads.
+	DataInMessage bool
 	// Arg names the argument the plugin's own command line also takes as
 	// its first plain argument (`acme complete <id>`), for a program that
 	// builds its commands from its tools. The protocol does not use it.
@@ -110,7 +118,8 @@ func (t *Tool) wire() protocol.Tool {
 	if input == nil {
 		input = schema.None()
 	}
-	return protocol.Tool{Name: t.Name, Description: t.Description, InputSchema: input, Effect: t.Effect, Changes: t.Changes}
+	return protocol.Tool{Name: t.Name, Description: t.Description, InputSchema: input, Effect: t.Effect, Changes: t.Changes,
+		DataInMessage: t.DataInMessage, Origins: t.Origins}
 }
 
 // View is one view of the plugin: a home tile, or a sheet.
@@ -277,8 +286,7 @@ func (p *Plugin) Manifest() protocol.Manifest {
 
 // Validate checks the plugin as the gateway will check its manifest, and
 // what the gateway cannot see: that every tool has a handler and every
-// view a draw, and that the origins are ones the protocol has. Call it
-// from a test.
+// view a draw. Call it from a test.
 func (p *Plugin) Validate() error {
 	m := p.Manifest()
 	if err := m.Validate(""); err != nil {
@@ -287,11 +295,6 @@ func (p *Plugin) Validate() error {
 	for _, t := range p.tools() {
 		if t.Run == nil {
 			return fmt.Errorf("tool %s has no handler", t.Name)
-		}
-		for _, o := range t.Origins {
-			if !protocol.KnownOrigin(o) {
-				return fmt.Errorf("tool %s: unknown origin %q", t.Name, o)
-			}
 		}
 	}
 	for _, v := range p.Views {
@@ -303,18 +306,6 @@ func (p *Plugin) Validate() error {
 		}
 	}
 	return nil
-}
-
-func allowed(origins []string, origin string) bool {
-	if origins == nil {
-		return true
-	}
-	for _, o := range origins {
-		if o == origin {
-			return true
-		}
-	}
-	return false
 }
 
 func names[T any](list []T, name func(T) string) string {
