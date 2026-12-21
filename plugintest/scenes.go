@@ -27,7 +27,13 @@ var Gateways = map[string][]string{
 // protocol's bounds or when the scene does not pass scene.Check.
 func Draw(t testing.TB, p *plugin.Plugin, view string, args map[string]any, supports ...string) *protocol.ViewResult {
 	t.Helper()
-	res, err := p.View(protocol.ViewRequest{Protocol: protocol.Version, View: view, Args: args, Supports: supports})
+	return DrawWith(t, p, view, args, nil, supports...)
+}
+
+// DrawWith is Draw with the answers to the view's needs, by `as`.
+func DrawWith(t testing.TB, p *plugin.Plugin, view string, args map[string]any, peers map[string]protocol.Peer, supports ...string) *protocol.ViewResult {
+	t.Helper()
+	res, err := p.View(protocol.ViewRequest{Protocol: protocol.Version, View: view, Args: args, Supports: supports, Peers: peers})
 	if err != nil {
 		t.Fatalf("view %s: %v", view, err)
 	}
@@ -42,6 +48,16 @@ func Draw(t testing.TB, p *plugin.Plugin, view string, args map[string]any, supp
 		t.Errorf("view %s: %s", view, problem)
 	}
 	return res
+}
+
+// PeerData is a Peer that answered with v.
+func PeerData(t testing.TB, v any) protocol.Peer {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return protocol.Peer{OK: true, Data: raw}
 }
 
 // CheckPlugin checks a plugin the way the gateway will when it loads it,

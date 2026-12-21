@@ -74,7 +74,7 @@ func (p *Plugin) mainCall(tool string, stdin io.Reader, stdout io.Writer) error 
 		}
 		defer done()
 	}
-	res, err := p.Call(tool, req.Args, req.Context)
+	res, err := p.CallWith(tool, req.Args, req.Context, req.Peers)
 	if err != nil {
 		return err
 	}

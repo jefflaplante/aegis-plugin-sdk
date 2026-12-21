@@ -17,6 +17,8 @@ type ViewCall struct {
 	Args map[string]any
 	// Supports is what the gateway said it can do with the scene.
 	Supports []string
+	// Peers are the answers to the view's Needs. Use Peer.
+	Peers map[string]protocol.Peer
 	// Title starts as the view's title; a draw may set another.
 	Title string
 	// Detail is the short line at the right of the tile's header, at most
@@ -26,6 +28,10 @@ type ViewCall struct {
 	// Span and Column start as the view's; a draw may set others.
 	Span, Column int
 }
+
+// Peer is the answer to the need called as. A gateway that sent none reads
+// as protocol.PeerNotFound: leave that part of the scene out, with a note.
+func (v *ViewCall) Peer(as string) protocol.Peer { return peer(v.Peers, as) }
 
 // Has reports whether the gateway listed a capability.
 func (v *ViewCall) Has(capability string) bool {
@@ -63,7 +69,7 @@ func (p *Plugin) View(req protocol.ViewRequest) (*protocol.ViewResult, error) {
 		return &protocol.ViewResult{OK: false, Error: fmt.Sprintf("%s has no view named %q (one of: %s)",
 			p.Name, req.View, names(p.Views, func(v View) string { return v.Name }))}, nil
 	}
-	vc := &ViewCall{Plugin: p, View: v, Args: req.Args, Supports: req.Supports,
+	vc := &ViewCall{Plugin: p, View: v, Args: req.Args, Supports: req.Supports, Peers: req.Peers,
 		Title: v.Title, Span: v.Span, Column: v.Column}
 	root, err := v.Draw(vc)
 	if err != nil {

@@ -81,6 +81,9 @@ func (m *Manifest) Validate(name string) error {
 		if err := checkText("view "+v.Name+" title", v.Title, 80, true); err != nil {
 			return err
 		}
+		if err := checkNeeds(m.Name, v.Needs); err != nil {
+			return fmt.Errorf("view %s: %w", v.Name, err)
+		}
 	}
 	tools := map[string]bool{}
 	for _, t := range m.Tools {
@@ -107,8 +110,101 @@ func (m *Manifest) Validate(name string) error {
 				return fmt.Errorf("tool %s: origins names unknown origin %q", t.Name, o)
 			}
 		}
+		if t.Share && t.Effect != EffectRead {
+			return fmt.Errorf("tool %s: only a read tool may be shared", t.Name)
+		}
+		if t.Share && !OriginAllowed(t.Origins, OriginPlugin) {
+			return fmt.Errorf("tool %s: a shared tool's origins must include %q", t.Name, OriginPlugin)
+		}
+		if err := checkNeeds(m.Name, t.Needs); err != nil {
+			return fmt.Errorf("tool %s: %w", t.Name, err)
+		}
 	}
 	return nil
+}
+
+// needArgRe is a whole-value template of a need's argument.
+var needArgRe = regexp.MustCompile(`^\{\{args\.([a-z][a-z0-9_]{0,31})\}\}$`)
+
+// checkNeeds checks what a tool or a view asks of other plugins.
+func checkNeeds(self string, needs []Need) error {
+	if len(needs) > MaxNeeds {
+		return fmt.Errorf("needs more than %d reads", MaxNeeds)
+	}
+	seen := map[string]bool{}
+	for _, n := range needs {
+		if !ValidToolName(n.As) || seen[n.As] {
+			return fmt.Errorf("need %q: invalid or repeated name", n.As)
+		}
+		seen[n.As] = true
+		if !ValidPluginName(n.Plugin) || !ValidToolName(n.Tool) {
+			return fmt.Errorf("need %s: %q is not a plugin's tool", n.As, n.Plugin+"."+n.Tool)
+		}
+		if n.Plugin == self {
+			return fmt.Errorf("need %s: reads the plugin itself", n.As)
+		}
+		for k, v := range n.Args {
+			if err := checkNeedArg(v, true); err != nil {
+				return fmt.Errorf("need %s: argument %s: %w", n.As, k, err)
+			}
+		}
+		b, err := json.Marshal(n.Args)
+		if err != nil {
+			return err
+		}
+		if len(b) > MaxSchemaBytes {
+			return fmt.Errorf("need %s: args are larger than %d bytes", n.As, MaxSchemaBytes)
+		}
+	}
+	return nil
+}
+
+// checkNeedArg refuses a template that would not be filled in: one that is
+// not the whole value of an argument.
+func checkNeedArg(v any, top bool) error {
+	switch v := v.(type) {
+	case string:
+		if strings.Contains(v, "{{") && (!top || !needArgRe.MatchString(v)) {
+			return fmt.Errorf("%q: a template is the whole value of an argument, {{args.<name>}}", v)
+		}
+	case []any:
+		for _, x := range v {
+			if err := checkNeedArg(x, false); err != nil {
+				return err
+			}
+		}
+	case []string:
+		for _, x := range v {
+			if err := checkNeedArg(x, false); err != nil {
+				return err
+			}
+		}
+	case map[string]any:
+		for _, x := range v {
+			if err := checkNeedArg(x, false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// FillNeedArgs is a need's arguments with the caller's put in their
+// templates, as the gateway does it.
+func FillNeedArgs(n Need, args map[string]any) map[string]any {
+	out := make(map[string]any, len(n.Args))
+	for k, v := range n.Args {
+		if s, ok := v.(string); ok {
+			if m := needArgRe.FindStringSubmatch(s); m != nil {
+				if got, ok := args[m[1]]; ok {
+					out[k] = got
+				}
+				continue
+			}
+		}
+		out[k] = v
+	}
+	return out
 }
 
 func checkSchema(s map[string]any) error {

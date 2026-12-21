@@ -17,7 +17,24 @@ type Call struct {
 	// Args is the call's arguments as the gateway sent them. Use Decode.
 	Args    json.RawMessage
 	Context protocol.CallContext
+	// Peers are the answers to the tool's Needs. Use Peer.
+	Peers map[string]protocol.Peer
 }
+
+// Peer is the answer to the need called as. A gateway that sent none (an
+// older one, or none at all) reads as protocol.PeerNotFound.
+func (c *Call) Peer(as string) protocol.Peer { return peer(c.Peers, as) }
+
+func peer(peers map[string]protocol.Peer, as string) protocol.Peer {
+	if p, ok := peers[as]; ok {
+		return p
+	}
+	return protocol.Peer{Code: protocol.PeerNotFound}
+}
+
+// ForAgent reports whether the answer can reach the model: the agent
+// called, or another plugin reads for a call of the agent's.
+func (c *Call) ForAgent() bool { return c.Context.ForAgent() }
 
 // Origin is where the call came from; never empty.
 func (c *Call) Origin() string { return c.Context.Origin }
@@ -99,6 +116,11 @@ func TurnsMarkedFromEnv(name string) bool { return os.Getenv(name) == "1" }
 // It does not run the Open hook: Main does that around it. A program that
 // calls it from its own command line runs Open itself.
 func (p *Plugin) Call(name string, args json.RawMessage, ctx protocol.CallContext) (*Result, error) {
+	return p.CallWith(name, args, ctx, nil)
+}
+
+// CallWith is Call with the answers to the tool's needs.
+func (p *Plugin) CallWith(name string, args json.RawMessage, ctx protocol.CallContext, peers map[string]protocol.Peer) (*Result, error) {
 	if ctx.Origin == "" {
 		// Run by hand, without a gateway.
 		ctx.Origin = protocol.OriginCLI
@@ -113,8 +135,11 @@ func (p *Plugin) Call(name string, args json.RawMessage, ctx protocol.CallContex
 	if !protocol.OriginAllowed(t.Origins, ctx.Origin) {
 		return Failf("%s", protocol.OriginRefusal(name, ctx.Origin)), nil
 	}
-	c := &Call{Plugin: p, Tool: t, Args: args, Context: ctx}
-	if ctx.Origin == protocol.OriginAgent && t.Name != PathsTool && p.AgentGate != nil {
+	if ctx.Origin == protocol.OriginPlugin && !t.Share {
+		return Failf("%s is not shared with other plugins", name), nil
+	}
+	c := &Call{Plugin: p, Tool: t, Args: args, Context: ctx, Peers: peers}
+	if c.ForAgent() && t.Name != PathsTool && p.AgentGate != nil {
 		if refusal, err := p.AgentGate(c); err != nil || refusal != nil {
 			return p.settle(t, refusal, err)
 		}

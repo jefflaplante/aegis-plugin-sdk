@@ -66,6 +66,8 @@ var (
 	TimerOnly = []string{protocol.OriginTimer, protocol.OriginCLI}
 	// CLIOnly is a person at a terminal.
 	CLIOnly = []string{protocol.OriginCLI}
+	// SharedReaders may call a read tool that other plugins share too.
+	SharedReaders = []string{protocol.OriginAgent, protocol.OriginTap, protocol.OriginCLI, protocol.OriginDevice, protocol.OriginPlugin}
 )
 
 // PathsTool is the name of the tool Plugin.Paths adds.
@@ -106,6 +108,12 @@ type Tool struct {
 	// the structured result (a search's hits, a day's totals). It does
 	// not excuse an empty text: the text is still what a person reads.
 	DataInMessage bool
+	// Share offers a read tool to other plugins (protocol.Tool.Share).
+	// Origins, when it lists any, must include protocol.OriginPlugin.
+	Share bool
+	// Needs is what the gateway reads from other plugins before this tool
+	// runs; the handler finds the answers with Call.Peer.
+	Needs []protocol.Need
 	// Arg names the argument the plugin's own command line also takes as
 	// its first plain argument (`acme complete <id>`), for a program that
 	// builds its commands from its tools. The protocol does not use it.
@@ -119,7 +127,7 @@ func (t *Tool) wire() protocol.Tool {
 		input = schema.None()
 	}
 	return protocol.Tool{Name: t.Name, Description: t.Description, InputSchema: input, Effect: t.Effect, Changes: t.Changes,
-		DataInMessage: t.DataInMessage, Origins: t.Origins}
+		DataInMessage: t.DataInMessage, Origins: t.Origins, Share: t.Share, Needs: t.Needs}
 }
 
 // View is one view of the plugin: a home tile, or a sheet.
@@ -133,6 +141,9 @@ type View struct {
 	// 4), Column the column of a wide page it stacks in. Zero leaves
 	// either to the gateway.
 	Span, Column int
+	// Needs is what the gateway reads from other plugins before the view
+	// is drawn; the draw finds the answers with ViewCall.Peer.
+	Needs []protocol.Need
 	// Draw returns the scene's root node. It draws the scene in full: the
 	// package rewrites it for a gateway without the rich additions. A view
 	// with nothing to show still draws, as a sentence (scene.Note). An
@@ -173,8 +184,9 @@ type Plugin struct {
 	Open func() (done func(), err error)
 	// AgentGate runs before a tool the agent calls, except `paths`: apply
 	// the owner's switches and write the access log. A result is the
-	// refusal to answer with; nil lets the call through. Only the agent is
-	// gated: a tap, the command line and a device are the owner.
+	// refusal to answer with; nil lets the call through. It runs too when
+	// another plugin reads for a call of the agent's (Call.ForAgent). A
+	// tap, the command line and a device are the owner.
 	AgentGate func(c *Call) (*Result, error)
 	// Refused says whether an error from a handler or a draw is something
 	// the caller can fix, and gives the sentence to say. It is for a
@@ -279,7 +291,7 @@ func (p *Plugin) Manifest() protocol.Manifest {
 		m.Tools = append(m.Tools, t.wire())
 	}
 	for _, v := range p.Views {
-		m.Views = append(m.Views, protocol.View{Name: v.Name, Title: v.Title, Description: v.Description, Sheet: v.Sheet})
+		m.Views = append(m.Views, protocol.View{Name: v.Name, Title: v.Title, Description: v.Description, Sheet: v.Sheet, Needs: v.Needs})
 	}
 	return m
 }

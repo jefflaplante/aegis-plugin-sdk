@@ -54,6 +54,7 @@ if err := p.Main(args, os.Stdin, os.Stdout); err != nil {
 | --- | --- |
 | `protocol` | The wire types and constants: manifest, call and view requests and results, origins, capabilities, the gateway's bounds, and the manifest validation the gateway applies. |
 | `plugin` | A plugin described as data, and `Main` to serve it: origin rules, strict argument decoding, tool failure against protocol failure, the default `changed`, the fallback for older gateways, the `paths` tool. |
+| `series` | The `metrics` and `series` tools every plugin with figures over time offers the same way, with the bounds on a question. |
 | `schema` | Short builders for a tool's JSON Schema. |
 | `scene` | Builders for scene nodes, `Plain` (the rewrite for a gateway without `surface.rich.v1`) and `Check` (a pre-flight for a scene against the manifest). |
 | `datadir` | Which directory a tool keeps its files in, and why: `--dir`, `$CONDUIT_PLUGIN_DATA`, the tool's own variable, the default. |
@@ -66,7 +67,7 @@ if err := p.Main(args, os.Stdin, os.Stdout); err != nil {
 So that plugins do not drift again, these are the same everywhere:
 
 - **Who may call a tool.** `Tool.Origins` lists the origins (`agent`, `tap`,
-  `cli`, `device`, `timer`); empty is anyone. The list goes out in the
+  `cli`, `device`, `timer`, `plugin`); empty is anyone. The list goes out in the
   manifest, so a current gateway refuses another origin before the plugin
   runs; the plugin checks again, for older gateways. A call with no origin is
   the command line; an origin the protocol does not have is refused, and so is
@@ -83,6 +84,18 @@ So that plugins do not drift again, these are the same everywhere:
 - **Tool failure or protocol failure.** `plugin.Failf` and errors made with
   `plugin.Refuse` are `{"ok": false}` with exit status 0. Any other error is a
   non-zero exit. A device retries the second kind and not the first.
+- **Reading another plugin.** A tool or a view lists `Needs`: reads of other
+  plugins' tools that the gateway makes before it runs yours, if the owner
+  consented to them (`reads` in the config entry). `Call.Peer` and
+  `ViewCall.Peer` give each answer, or a code; a read that failed leaves its
+  part out and never fails the call. A tool answers other plugins only with
+  `Share: true`, which only a read tool may have.
+- **What the owner keeps from the agent.** `AgentGate` runs for the agent's
+  calls and for a plugin's read that is made for one (`Call.ForAgent`), so a
+  switch that is off cannot be got around through another plugin.
+- **Figures over time.** `series.Source` makes the `metrics` and `series`
+  tools: ids, local dates, at most 400 days, a missing day absent and never
+  zero, a week as the mean, the sum or the last of its days.
 - **What a write redraws.** A successful write that names no view redraws the
   views its tool declares in `Changes`. Return an empty, non-nil `Changed` to
   redraw nothing.
@@ -111,6 +124,14 @@ func TestThroughGateway(t *testing.T) {
 
 `UPDATE_GOLDEN=1 go test ./...` writes the golden files. Keep what they show
 invented and fixed.
+
+`plugintest.CheckSeries(t, p)` checks the two series tools against the
+convention. `Gateway.Peers` and `plugintest.DrawWith` answer a plugin's
+needs, and `Gateway.Shared` calls a tool as another plugin's read.
+
+A manifest that names the origin `plugin`, as every shared tool with a list
+of origins does, needs a gateway with peer reads: an older one refuses the
+manifest. Upgrade the gateway first.
 
 ## Development
 

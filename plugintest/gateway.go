@@ -56,6 +56,10 @@ type Gateway struct {
 	// origin the tool does not list without running the plugin, and sends
 	// protocol.AttendedFor unless the context already carries a mark.
 	Unmarked bool
+	// Peers answers the needs of the plugin's tools and views, by the
+	// need's `as`. Only a declared need is answered; one with no entry
+	// here comes back not_allowed, as without the owner's consent.
+	Peers map[string]protocol.Peer
 
 	manifest *protocol.Manifest
 }
@@ -320,7 +324,14 @@ func (g *Gateway) call(tool string, args map[string]any, cc protocol.CallContext
 	if args == nil {
 		args = map[string]any{}
 	}
-	req, err := json.Marshal(map[string]any{"protocol": protocol.Version, "tool": tool, "args": args, "context": cc})
+	body := map[string]any{"protocol": protocol.Version, "tool": tool, "args": args, "context": cc}
+	for _, mt := range m.Tools {
+		// A peer's own needs are never read: peers are not chained.
+		if mt.Name == tool && cc.Origin != protocol.OriginPlugin && len(mt.Needs) > 0 {
+			body["peers"] = g.peers(mt.Needs)
+		}
+	}
+	req, err := json.Marshal(body)
 	if err != nil {
 		return nil, g.fail("call", "arguments cannot be encoded: "+err.Error(), nil)
 	}
@@ -354,6 +365,37 @@ func (g *Gateway) call(tool string, args map[string]any, cc protocol.CallContext
 	return &res, nil
 }
 
+func (g *Gateway) peers(needs []protocol.Need) map[string]protocol.Peer {
+	if len(needs) == 0 {
+		return nil
+	}
+	out := make(map[string]protocol.Peer, len(needs))
+	for _, n := range needs {
+		p, ok := g.Peers[n.As]
+		if !ok {
+			p = protocol.Peer{Code: protocol.PeerNotAllowed}
+		}
+		out[n.As] = p
+	}
+	return out
+}
+
+// Shared is Call as the gateway makes it for another plugin (via), itself
+// run for root: an origin, or protocol.RootView. A tool that is not shared
+// is refused.
+func (g *Gateway) Shared(tool string, args map[string]any, via, root string) (*CallResult, error) {
+	m, err := g.Manifest()
+	if err != nil {
+		return nil, err
+	}
+	for _, t := range m.Tools {
+		if t.Name == tool && !t.Share {
+			return nil, g.fail("call", tool+" is not shared", nil)
+		}
+	}
+	return g.Call(tool, args, protocol.CallContext{Origin: protocol.OriginPlugin, Principal: protocol.PrincipalOwner, Via: via, RootOrigin: root})
+}
+
 func contains(list []string, s string) bool {
 	for _, x := range list {
 		if x == s {
@@ -373,8 +415,11 @@ func (g *Gateway) View(name string, args map[string]any) (*protocol.ViewResult, 
 		return nil, err
 	}
 	declared := false
+	var needs []protocol.Need
 	for _, v := range m.Views {
-		declared = declared || v.Name == name
+		if v.Name == name {
+			declared, needs = true, v.Needs
+		}
 	}
 	if !declared {
 		return nil, g.fail("view", "the manifest declares no view "+name, nil)
@@ -385,7 +430,7 @@ func (g *Gateway) View(name string, args map[string]any) (*protocol.ViewResult, 
 		if supports == nil {
 			supports = []string{protocol.CapSheet, protocol.CapRich}
 		}
-		stdin, err = json.Marshal(protocol.ViewRequest{Protocol: protocol.Version, View: name, Args: args, Supports: supports})
+		stdin, err = json.Marshal(protocol.ViewRequest{Protocol: protocol.Version, View: name, Args: args, Supports: supports, Peers: g.peers(needs)})
 		if err != nil {
 			return nil, g.fail("view", "arguments are not JSON: "+err.Error(), nil)
 		}
