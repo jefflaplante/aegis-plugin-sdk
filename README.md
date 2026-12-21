@@ -100,8 +100,9 @@ So that plugins do not drift again, these are the same everywhere:
   views its tool declares in `Changes`. Return an empty, non-nil `Changed` to
   redraw nothing.
 - **Older gateways.** A view is drawn once, in full. The SDK rewrites it when
-  the gateway does not list `surface.rich.v1`, and takes out what opens a sheet
-  when it does not list `surface.sheet.v1`.
+  the gateway does not list `surface.rich.v1`, takes out what opens a sheet
+  when it does not list `surface.sheet.v1`, and leaves out row bars, stacked
+  bars and limit lines when it does not list `surface.bars.v1`.
 - **`paths`.** Set `Plugin.Paths` and every plugin answers the same question
   the same way, without opening its store.
 

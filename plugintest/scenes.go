@@ -13,11 +13,12 @@ import (
 	"github.com/jefflaplante/aegis-plugin-sdk/scene"
 )
 
-// Gateways are the three gateways a view has to draw for: a current one,
-// one that opens sheets but has no rich additions, and one from before
+// Gateways are the gateways a view has to draw for: a current one, one
+// without the bar additions, one that opens sheets but has no rich additions, and one from before
 // view requests.
 var Gateways = map[string][]string{
-	"rich":   {protocol.CapSheet, protocol.CapRich},
+	"rich":   {protocol.CapSheet, protocol.CapRich, protocol.CapBars},
+	"nobars": {protocol.CapSheet, protocol.CapRich},
 	"sheets": {protocol.CapSheet},
 	"legacy": nil,
 }
@@ -75,14 +76,18 @@ func CheckPlugin(t testing.TB, p *plugin.Plugin) {
 		if v.Sheet {
 			continue
 		}
-		for _, name := range []string{"rich", "sheets", "legacy"} {
+		for _, name := range []string{"rich", "nobars", "sheets", "legacy"} {
 			res := Draw(t, p, v.Name, nil, Gateways[name]...)
-			if name != "rich" {
+			raw, _ := json.Marshal(res.Root)
+			if name != "rich" && (bytes.Contains(raw, []byte(`"bar":{`)) || bytes.Contains(raw, []byte(`"stacked":`))) {
+				t.Errorf("view %s for a %s gateway still has a bar addition", v.Name, name)
+			}
+			if name != "rich" && name != "nobars" {
 				if left := richLeft(res); left != "" {
 					t.Errorf("view %s for a %s gateway still has %s", v.Name, name, left)
 				}
 			}
-			if raw, _ := json.Marshal(res.Root); name == "legacy" && bytes.Contains(raw, []byte(`"sheet":`)) {
+			if name == "legacy" && bytes.Contains(raw, []byte(`"sheet":`)) {
 				t.Errorf("view %s for a legacy gateway still opens a sheet", v.Name)
 			}
 		}

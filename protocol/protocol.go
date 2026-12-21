@@ -181,6 +181,10 @@ const (
 	// a ring's centre text, dots). A gateway that does not list it refuses
 	// a scene that has them.
 	CapRich = "surface.rich.v1"
+	// CapBars: the gateway accepts the bar additions (a row's `bar`, a
+	// chart's `stacked` and `limit`). The SDK leaves them out of a scene
+	// for a gateway that does not list it.
+	CapBars = "surface.bars.v1"
 )
 
 // ViewRequest is what Conduit writes on stdin for `view`. A gateway from
