@@ -29,6 +29,12 @@
 // The base is always the source's version, also where the destination kept
 // its own: read later in the other direction, that says "only this side
 // changed", and the kept version travels back without a second question.
+//
+// # Rows a device can read again
+//
+// An adapter may hold another sort of data, rows in the hundred thousands
+// that a device reads off a source of its own. They have no base and no
+// conflicts, and are only added: see Bulk.
 package merge
 
 import (
@@ -68,6 +74,9 @@ type Kind struct {
 	// content is, whatever their keys (the kept revisions of a routine).
 	// They are only ever added.
 	Content bool
+	// Group is what the owner knows the kind as, for a store that may be
+	// closed to it (Gated).
+	Group string
 }
 
 // Record is one record as an adapter reads and writes it.
@@ -216,7 +225,11 @@ CREATE TABLE IF NOT EXISTS merge_journal (
 	PRIMARY KEY (merge_id, n)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS merge_stage (
 	merge_id TEXT NOT NULL, page INTEGER NOT NULL, pages INTEGER NOT NULL, sha256 TEXT NOT NULL,
-	header TEXT NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (merge_id, page)) WITHOUT ROWID;`
+	header TEXT NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (merge_id, page)) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS merge_export (
+	page INTEGER PRIMARY KEY, header TEXT NOT NULL, sha256 TEXT NOT NULL, data TEXT NOT NULL, at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS merge_rows (
+	merge_id TEXT NOT NULL, n INTEGER NOT NULL, undo TEXT NOT NULL, PRIMARY KEY (merge_id, n)) WITHOUT ROWID;`
 
 // errRollback ends a transaction whose work was only to be looked at.
 var errRollback = errors.New("rolled back")

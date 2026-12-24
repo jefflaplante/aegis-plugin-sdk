@@ -8,7 +8,7 @@ import (
 )
 
 // ToolNames are the tools Tools makes, for a gateway's device_tools list.
-var ToolNames = []string{"merge_export", "merge_stage", "merge_plan", "merge_apply", "merge_settle", "merge_undo", "merge_receipts"}
+var ToolNames = []string{"merge_state", "merge_export", "merge_stage", "merge_plan", "merge_apply", "merge_settle", "merge_undo", "merge_receipts"}
 
 // Tools are the merge's tools, for the owner's devices and the command
 // line only: never the agent, a tap or the timer. merger is called when a
@@ -28,22 +28,36 @@ func Tools(merger func() *Merger, changes []string) []plugin.Tool {
 		return t
 	}
 	return []plugin.Tool{
+		tool("merge_state", plugin.Read, "This store's id, and what another store must know of it to be exported for it.",
+			schema.Object(map[string]any{}),
+			func(c *plugin.Call) (*plugin.Result, error) {
+				if err := c.Decode(&struct{}{}); err != nil {
+					return nil, err
+				}
+				s, err := merger().State()
+				if err != nil {
+					return nil, err
+				}
+				return plugin.OK("The store's state.", s), nil
+			}),
 		tool("merge_export", plugin.Read, "One page of everything this store holds, for merging it into another store.",
 			schema.Object(map[string]any{
 				"peer":   schema.String("The store_id of the store it goes to."),
-				"page":   schema.Integer("The page, from 1; 0 is the header alone."),
+				"state":  schema.String("That store's state, as its merge_state gave it."),
+				"page":   schema.Integer("The page, from 1; 0 is the header alone, read afresh."),
 				"digest": schema.String("The digest of the first page's header. Leave out for the first."),
 			}, "peer"),
 			func(c *plugin.Call) (*plugin.Result, error) {
 				var a struct {
 					Peer   string `json:"peer"`
+					State  string `json:"state"`
 					Page   int    `json:"page"`
 					Digest string `json:"digest"`
 				}
 				if err := c.Decode(&a); err != nil {
 					return nil, err
 				}
-				p, err := merger().Export(a.Peer, a.Page, a.Digest)
+				p, err := merger().Export(a.Peer, a.State, a.Page, a.Digest)
 				if err != nil {
 					return nil, err
 				}

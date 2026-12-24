@@ -1,9 +1,13 @@
 package mergetest
 
 import (
+	"bytes"
+	"compress/gzip"
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"path/filepath"
 	"testing"
 	"time"
@@ -282,7 +286,7 @@ func stage(t testing.TB, src, dst *toy, id string) *merge.Header {
 	t.Helper()
 	digest := ""
 	for n := 1; ; n++ {
-		p, err := src.merger().Export(dst.id, n, digest)
+		p, err := src.merger().Export(dst.id, "", n, digest)
 		if err != nil {
 			t.Fatalf("export: %v", err)
 		}
@@ -335,4 +339,22 @@ func byDefault(it merge.Item) string { return it.Default }
 
 func at(min int) string {
 	return time.Date(2026, 12, 1, 8, min, 0, 0, time.UTC).Format(time.RFC3339)
+}
+
+// gunzip reads a page's data, which is opaque to everyone but the merge.
+func gunzip(t testing.TB, data string) string {
+	t.Helper()
+	b, err := base64.StdEncoding.DecodeString(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	z, err := gzip.NewReader(bytes.NewReader(b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := io.ReadAll(z)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
 }

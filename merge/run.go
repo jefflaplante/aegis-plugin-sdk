@@ -55,6 +55,9 @@ type Report struct {
 	Alike int `json:"alike,omitempty"`
 	// Changes counts the records the merge writes in the destination.
 	Changes int `json:"changes"`
+	// Rows counts, by group, the rows a device can read again (Bulk), and
+	// what was left at the source because this store is closed to it.
+	Rows map[string]*RowCount `json:"rows,omitempty"`
 	// SourceState and DestinationState are equal when both stores held the
 	// same before this merge, the plan and the settings aside.
 	SourceState      string `json:"source_state"`
@@ -117,10 +120,11 @@ type work struct {
 	journal []*entry
 	start   prior  // what undo puts back besides the records
 	digest  string // the destination's, before
+	pages   string // a sum over the staged pages
 }
 
 // run does the whole merge inside tx: Plan rolls it back, Apply commits.
-func (m *Merger) run(tx *sql.Tx, mergeID string, ch Choices, label string) (*work, error) {
+func (m *Merger) run(tx *sql.Tx, mergeID string, ch Choices, label string, apply bool) (*work, error) {
 	if err := m.Adapter.Ready(tx); err != nil {
 		return nil, err
 	}
@@ -128,7 +132,7 @@ func (m *Merger) run(tx *sql.Tx, mergeID string, ch Choices, label string) (*wor
 	if err != nil {
 		return nil, err
 	}
-	h, ws, err := m.staged(tx, mergeID)
+	h, ws, pages, err := m.staged(tx, mergeID)
 	if err != nil {
 		return nil, err
 	}
@@ -152,7 +156,19 @@ func (m *Merger) run(tx *sql.Tx, mergeID string, ch Choices, label string) (*wor
 	if err != nil {
 		return nil, err
 	}
-	w := &work{digest: dst.digest()}
+	closed, err := m.closed(tx)
+	if err != nil {
+		return nil, err
+	}
+	shut := &held{Closed: closed}
+	kinds, _ := m.kinds()
+	for _, r := range records {
+		if g := kinds[r.Kind].Group; shut.closedTo(g) {
+			return nil, refuse("%s was switched off here after the copy was made: start the merge again", g)
+		}
+	}
+	w := &work{digest: dst.digest(), pages: pages}
+	m.shut(dst, shut, map[string]int{})
 	own, err := remember(tx, h.Store)
 	if err != nil {
 		return nil, err
@@ -194,6 +210,15 @@ func (m *Merger) run(tx *sql.Tx, mergeID string, ch Choices, label string) (*wor
 	w.report.SourceState, w.report.DestinationState = c.states()
 	w.list(c)
 	if err := m.write(tx, c, w, label); err != nil {
+		return nil, err
+	}
+	for g, n := range h.Omitted {
+		if w.report.Rows == nil {
+			w.report.Rows = map[string]*RowCount{}
+		}
+		w.report.Rows[g] = &RowCount{Omitted: n}
+	}
+	if err := m.addRows(tx, mergeID, shut, w.report, apply); err != nil {
 		return nil, err
 	}
 
@@ -386,7 +411,7 @@ func (m *Merger) token(w *work, mergeID string, ch Choices, label string) (strin
 	if err != nil {
 		return "", err
 	}
-	return sum(strings.Join([]string{mergeID, w.digest, w.report.SourceDigest, string(b), label,
+	return sum(strings.Join([]string{mergeID, w.digest, w.report.SourceDigest, w.pages, string(b), label,
 		fmt.Sprint(m.Adapter.Schema()), fmt.Sprint(Format), m.Version}, "\n")), nil
 }
 
@@ -412,7 +437,7 @@ func (m *Merger) Plan(mergeID string, ch Choices, label string, from int) (*Repo
 	var out *Report
 	err = m.Host.Locked(func(db *sql.DB) error {
 		return m.tx(db, func(tx *sql.Tx) error {
-			w, err := m.run(tx, mergeID, ch, label)
+			w, err := m.run(tx, mergeID, ch, label, false)
 			if err != nil {
 				return err
 			}
@@ -458,7 +483,7 @@ func (m *Merger) Apply(mergeID string, ch Choices, label, token, sourceDigest st
 			return err
 		}
 		err = m.tx(db, func(tx *sql.Tx) error {
-			w, err := m.run(tx, mergeID, ch, label)
+			w, err := m.run(tx, mergeID, ch, label, true)
 			if err != nil {
 				return err
 			}

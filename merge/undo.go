@@ -156,6 +156,9 @@ func (m *Merger) reverse(tx *sql.Tx, mergeID string, out *Report) error {
 		}
 	}
 
+	if err := m.takeBack(tx, mergeID); err != nil {
+		return err
+	}
 	written := map[string]int{}
 	var buried []id
 	for _, e := range journal {

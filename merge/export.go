@@ -37,6 +37,8 @@ type Header struct {
 	Gen     int64          `json:"gen"`
 	Digest  string         `json:"digest"`
 	Counts  map[string]int `json:"counts"`
+	// Omitted counts, by group, what the peer is closed to.
+	Omitted map[string]int `json:"omitted,omitempty"`
 }
 
 // Page is one page of an export. Data is opaque to whoever carries it:
@@ -57,61 +59,160 @@ type wire struct {
 	PeerKey string `json:"peer_key,omitempty"`
 	Canon   string `json:"canon,omitempty"`
 	Absent  bool   `json:"absent,omitempty"`
+	// A line is a record or a chunk of rows.
+	Chunk *Chunk            `json:"chunk,omitempty"`
+	Rows  []json.RawMessage `json:"rows,omitempty"`
 }
 
-// Export reads page n (from 1) for a merge into the store peer. Page 0 is
-// the header alone. digest is the first page's, "" for the first: when the
-// store has changed since, the export has to start again.
-func (m *Merger) Export(peer string, n int, digest string) (*Page, error) {
+// Export reads page n (from 1) for a merge into the store peer, whose
+// State says what it takes. Page 0 is the header alone, read afresh.
+//
+// The first page cuts them all, in one reading of the store, and keeps
+// them in it: beside a gateway every page is a process of its own.
+// digest is the first page's, "" for the first. The kept pages go when the
+// header is read again before Apply, with the next export, or in a day.
+func (m *Merger) Export(peer, state string, n int, digest string) (*Page, error) {
 	var out *Page
 	err := m.Host.Locked(func(db *sql.DB) error {
 		return m.tx(db, func(tx *sql.Tx) error {
-			if err := m.Adapter.Ready(tx); err != nil {
-				return err
+			if n < 0 {
+				return refuse("there is no page %d", n)
 			}
-			store, err := m.Adapter.StoreID(tx)
-			if err != nil {
-				return err
-			}
-			if peer == "" || peer == store {
-				return refuse("name the store this is exported for: the other one's store_id")
-			}
-			snap, err := m.read(tx)
-			if err != nil {
-				return err
-			}
-			mem, err := remember(tx, peer)
-			if err != nil {
-				return err
-			}
-			h := Header{Format: Format, Plugin: m.Plugin, Version: m.Version, Schema: m.Adapter.Schema(), Store: store,
-				Peer: peer, Gen: mem.Gen, Digest: snap.digest(), Counts: map[string]int{}}
-			if digest != "" && digest != h.Digest {
-				return refuse("changed, start again: the store was written to while it was being read")
-			}
-			for _, r := range snap.recs {
-				if !r.Deleted {
-					h.Counts[r.Kind]++
-				}
-			}
-			pages, err := cut(wires(snap, mem))
-			if err != nil {
-				return err
-			}
-			if n < 0 || n > len(pages) {
-				return refuse("there is no page %d: this export has %d", n, len(pages))
-			}
-			out = &Page{Header: h, Page: n, Pages: len(pages)}
-			if n > 0 {
-				if out.Data, err = pack(pages[n-1]); err != nil {
+			if n == 0 || digest == "" {
+				if _, err := tx.Exec(`DELETE FROM merge_export`); err != nil {
 					return err
 				}
-				out.SHA256 = sum(out.Data)
+				h, err := m.cutExport(tx, peer, state, n > 0)
+				if err != nil {
+					return err
+				}
+				if digest != "" && digest != h.Digest {
+					return refuse("changed, start again: the store was written to since it was copied")
+				}
+				if n == 0 {
+					out = &Page{Header: *h}
+					return nil
+				}
 			}
-			return errRollback
+			var err error
+			out, err = m.keptPage(tx, peer, n, digest)
+			return err
 		})
 	})
 	return out, err
+}
+
+// keptPage reads a page of the export being carried.
+func (m *Merger) keptPage(tx *sql.Tx, peer string, n int, digest string) (*Page, error) {
+	if _, err := tx.Exec(`DELETE FROM merge_export WHERE at < ?`, m.now().Add(-stageFor).Unix()); err != nil {
+		return nil, err
+	}
+	p := &Page{Page: n}
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM merge_export`).Scan(&p.Pages); err != nil {
+		return nil, err
+	}
+	if p.Pages == 0 {
+		return nil, refuse("start again: the copy these pages are of is not kept any more")
+	}
+	if n > p.Pages {
+		return nil, refuse("there is no page %d: this export has %d", n, p.Pages)
+	}
+	var header string
+	if err := tx.QueryRow(`SELECT header, sha256, data FROM merge_export WHERE page = ?`, n).Scan(&header, &p.SHA256, &p.Data); err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal([]byte(header), &p.Header); err != nil {
+		return nil, err
+	}
+	if p.Header.Peer != peer || (digest != "" && digest != p.Header.Digest) {
+		return nil, refuse("start again: another export was started after this one")
+	}
+	return p, nil
+}
+
+// cutExport reads the store and returns the header; with keep it cuts the
+// pages and keeps them.
+func (m *Merger) cutExport(tx *sql.Tx, peer, state string, keep bool) (*Header, error) {
+	if err := m.Adapter.Ready(tx); err != nil {
+		return nil, err
+	}
+	store, err := m.Adapter.StoreID(tx)
+	if err != nil {
+		return nil, err
+	}
+	if peer == "" || peer == store {
+		return nil, refuse("name the store this is exported for: the other one's store_id")
+	}
+	theirs, err := m.readState(state)
+	if err != nil {
+		return nil, err
+	}
+	snap, err := m.read(tx)
+	if err != nil {
+		return nil, err
+	}
+	mem, err := remember(tx, peer)
+	if err != nil {
+		return nil, err
+	}
+	h := &Header{Format: Format, Plugin: m.Plugin, Version: m.Version, Schema: m.Adapter.Schema(), Store: store,
+		Peer: peer, Gen: mem.Gen, Counts: map[string]int{}, Omitted: map[string]int{}}
+	m.shut(snap, theirs, h.Omitted)
+	h.Digest = snap.digest()
+	for _, r := range snap.recs {
+		if !r.Deleted {
+			h.Counts[r.Kind]++
+		}
+	}
+	if !keep {
+		return h, nil
+	}
+	var chunks []Chunk
+	bulk, _ := m.Adapter.(Bulk)
+	if bulk != nil {
+		all, err := bulk.Chunks(tx)
+		if err != nil {
+			return nil, err
+		}
+		for _, c := range all {
+			switch {
+			case theirs.closedTo(c.Group):
+				h.Omitted[c.Group] += c.N
+			case theirs.Chunks[c.Name] != c.Digest:
+				chunks = append(chunks, c)
+			}
+		}
+	}
+	header, err := json.Marshal(h)
+	if err != nil {
+		return nil, err
+	}
+	page, at := 0, m.now().Unix()
+	c := &cutter{page: func(raw []byte) error {
+		data, err := pack(raw)
+		if err != nil {
+			return err
+		}
+		page++
+		_, err = tx.Exec(`INSERT INTO merge_export (page, header, sha256, data, at) VALUES (?, ?, ?, ?, ?)`,
+			page, string(header), sum(data), data, at)
+		return err
+	}}
+	for _, w := range wires(snap, mem) {
+		if err := c.add(w); err != nil {
+			return nil, err
+		}
+	}
+	for i := range chunks {
+		rows, err := bulk.Rows(tx, chunks[i].Name)
+		if err != nil {
+			return nil, err
+		}
+		if err := c.add(wire{Chunk: &chunks[i], Rows: rows}); err != nil {
+			return nil, err
+		}
+	}
+	return h, c.end()
 }
 
 func wires(snap *snapshot, mem *memory) []wire {
@@ -140,23 +241,41 @@ func wires(snap *snapshot, mem *memory) []wire {
 	return out
 }
 
-// cut encodes records into pages of at most pageRaw bytes, at least one.
-func cut(ws []wire) ([][]byte, error) {
-	var pages [][]byte
-	var cur bytes.Buffer
-	for _, w := range ws {
-		b, err := json.Marshal(w)
-		if err != nil {
-			return nil, err
-		}
-		if cur.Len() > 0 && cur.Len()+len(b)+2 > pageRaw {
-			pages = append(pages, append([]byte{}, cur.Bytes()...))
-			cur.Reset()
-		}
-		cur.Write(b)
-		cur.WriteByte('\n')
+// cutter encodes records into pages of at most pageRaw bytes, at least
+// one, and hands each on as soon as it is full.
+type cutter struct {
+	cur  bytes.Buffer
+	n    int
+	page func(raw []byte) error
+}
+
+func (c *cutter) add(w wire) error {
+	b, err := json.Marshal(w)
+	if err != nil {
+		return err
 	}
-	return append(pages, append([]byte{}, cur.Bytes()...)), nil
+	if c.cur.Len() > 0 && c.cur.Len()+len(b)+2 > pageRaw {
+		if err := c.flush(); err != nil {
+			return err
+		}
+	}
+	c.cur.Write(b)
+	c.cur.WriteByte('\n')
+	return nil
+}
+
+func (c *cutter) flush() error {
+	c.n++
+	err := c.page(c.cur.Bytes())
+	c.cur.Reset()
+	return err
+}
+
+func (c *cutter) end() error {
+	if c.cur.Len() > 0 || c.n == 0 {
+		return c.flush()
+	}
+	return nil
 }
 
 func pack(b []byte) (string, error) {
@@ -171,7 +290,8 @@ func pack(b []byte) (string, error) {
 	return base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 }
 
-func unpack(data string) ([]wire, error) {
+// unzip reads what pack made.
+func unzip(data string) ([]byte, error) {
 	b, err := base64.StdEncoding.DecodeString(data)
 	if err != nil {
 		return nil, err
@@ -186,6 +306,14 @@ func unpack(data string) ([]wire, error) {
 	}
 	if len(raw) > pageMax {
 		return nil, errors.New("a page is too large")
+	}
+	return raw, nil
+}
+
+func unpack(data string) ([]wire, error) {
+	raw, err := unzip(data)
+	if err != nil {
+		return nil, err
 	}
 	var out []wire
 	dec := json.NewDecoder(bytes.NewReader(raw))
@@ -283,37 +411,57 @@ func (m *Merger) fits(h Header, store string) error {
 	return nil
 }
 
-// staged reads the whole staged source of a merge.
-func (m *Merger) staged(tx *sql.Tx, mergeID string) (Header, []wire, error) {
-	var h Header
-	var ws []wire
+// staged reads the staged source of a merge: its records, and a sum over
+// all of its pages.
+func (m *Merger) staged(tx *sql.Tx, mergeID string) (h Header, ws []wire, all string, err error) {
 	var header string
 	pages, have := 0, 0
-	rows, err := tx.Query(`SELECT pages, header, data FROM merge_stage WHERE merge_id = ? ORDER BY page`, mergeID)
-	if err != nil {
-		return h, nil, err
+	if err := each(tx, `SELECT header, sha256 FROM merge_stage WHERE merge_id = ? ORDER BY page`, func(v []string) {
+		header = v[0]
+		all += v[1]
+		have++
+	}, 2, mergeID); err != nil {
+		return h, nil, "", err
 	}
-	defer rows.Close()
-	for rows.Next() {
+	if have == 0 {
+		return h, nil, "", refuse("nothing is staged for this merge: send the source's pages first")
+	}
+	if err := tx.QueryRow(`SELECT MAX(pages) FROM merge_stage WHERE merge_id = ?`, mergeID).Scan(&pages); err != nil {
+		return h, nil, "", err
+	}
+	if have != pages {
+		return h, nil, "", refuse("%d of %d pages are here: send the rest first", have, pages)
+	}
+	if err := eachPage(tx, mergeID, func(page []wire) error {
+		for _, w := range page {
+			if w.Chunk == nil {
+				ws = append(ws, w)
+			}
+		}
+		return nil
+	}); err != nil {
+		return h, nil, "", err
+	}
+	return h, ws, sum(all), json.Unmarshal([]byte(header), &h)
+}
+
+// eachPage reads the staged pages one after the other.
+func eachPage(tx *sql.Tx, mergeID string, fn func([]wire) error) error {
+	for n := 1; ; n++ {
 		var data string
-		if err := rows.Scan(&pages, &header, &data); err != nil {
-			return h, nil, err
+		err := tx.QueryRow(`SELECT data FROM merge_stage WHERE merge_id = ? AND page = ?`, mergeID, n).Scan(&data)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
 		}
 		page, err := unpack(data)
 		if err != nil {
-			return h, nil, fmt.Errorf("a staged page: %w", err)
+			return fmt.Errorf("a staged page: %w", err)
 		}
-		ws = append(ws, page...)
-		have++
+		if err := fn(page); err != nil {
+			return err
+		}
 	}
-	if err := rows.Err(); err != nil {
-		return h, nil, err
-	}
-	if have == 0 {
-		return h, nil, refuse("nothing is staged for this merge: send the source's pages first")
-	}
-	if have != pages {
-		return h, nil, refuse("%d of %d pages are here: send the rest first", have, pages)
-	}
-	return h, ws, json.Unmarshal([]byte(header), &h)
 }

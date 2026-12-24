@@ -337,11 +337,11 @@ func TestRefusals(t *testing.T) {
 	if _, err := b.merger().Plan("merge-01", merge.Choices{}, "", 0); err == nil || !strings.Contains(err.Error(), "item/i") {
 		t.Fatalf("a record that fails validation is not named: %v", err)
 	}
-	p, err := a.merger().Export(b.id, 1, "")
+	p, err := a.merger().Export(b.id, "", 1, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := a.merger().Export(b.id, 1, "stale"); err == nil || !strings.HasPrefix(err.Error(), "changed, start again") {
+	if _, err := a.merger().Export(b.id, "", 1, "stale"); err == nil || !strings.HasPrefix(err.Error(), "start again") {
 		t.Fatalf("%v", err)
 	}
 	bad := *p
@@ -362,7 +362,7 @@ func TestRefusals(t *testing.T) {
 		t.Fatal("taken by a store it was not exported for")
 	}
 	a.busy = true
-	if _, err := a.merger().Export(b.id, 1, ""); err == nil {
+	if _, err := a.merger().Export(b.id, "", 1, ""); err == nil {
 		t.Fatal("exported while busy")
 	}
 }
@@ -586,7 +586,7 @@ func TestExportOrderIsFixed(t *testing.T) {
 	}
 	first := ""
 	for range 5 {
-		p, err := b.merger().Export(a.id, 1, "")
+		p, err := b.merger().Export(a.id, "", 1, "")
 		if err != nil {
 			t.Fatal(err)
 		}
