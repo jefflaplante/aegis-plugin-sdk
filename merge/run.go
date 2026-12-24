@@ -26,10 +26,16 @@ type Item struct {
 	Reason  string  `json:"reason,omitempty"`
 	// Conflict marks one both sides changed; Ask one the owner has not
 	// answered yet, with the default answer. Both versions come with it.
-	Conflict    bool            `json:"conflict,omitempty"`
-	Ask         bool            `json:"ask,omitempty"`
-	Default     string          `json:"default,omitempty"`
-	CanBoth     bool            `json:"can_keep_both,omitempty"`
+	Conflict bool   `json:"conflict,omitempty"`
+	Ask      bool   `json:"ask,omitempty"`
+	Default  string `json:"default,omitempty"`
+	CanBoth  bool   `json:"can_keep_both,omitempty"`
+	// Alike marks a record of the source that looks the same as one of the
+	// destination under another key. Both are kept unless the owner names
+	// the store whose version is to stand for the two; Chosen is what
+	// this merge goes by.
+	Alike       bool            `json:"alike,omitempty"`
+	Chosen      string          `json:"chosen,omitempty"`
 	Source      json.RawMessage `json:"source,omitempty"`
 	Destination json.RawMessage `json:"destination,omitempty"`
 }
@@ -45,6 +51,8 @@ type Report struct {
 	// them that wait for the owner.
 	Conflicts  int `json:"conflicts"`
 	Unanswered int `json:"unanswered"`
+	// Alike counts the pairs that look the same.
+	Alike int `json:"alike,omitempty"`
 	// Changes counts the records the merge writes in the destination.
 	Changes int `json:"changes"`
 	// SourceState and DestinationState are equal when both stores held the
@@ -177,9 +185,9 @@ func (m *Merger) run(tx *sql.Tx, mergeID string, ch Choices, label string) (*wor
 	// source: with this store's own older one, the same merge made again
 	// after an undo would come out differently.
 	w.start = prior{Base: rowsOf(c.mem.Base), Voids: rowsOf(voids)}
-	for _, a := range c.aliases {
-		w.start.Aliases = append(w.start.Aliases, a)
-	}
+	// Only what was known before: a pair the owner called the same is a
+	// question again once the merge is undone.
+	w.start.Aliases = c.known
 
 	w.report = &Report{Merge: mergeID, Source: h.Store, Destination: dstID, Counts: map[string]map[Outcome]int{},
 		SourceDigest: h.Digest}
@@ -223,12 +231,15 @@ func (w *work) list(c *comparison) {
 		if d.ask {
 			r.Unanswered++
 		}
+		if d.like != nil {
+			r.Alike++
+		}
 		switch d.out {
 		case Add, Update, Delete, Both:
 			r.Changes++
 		case Skip:
 		default:
-			if !d.conflict {
+			if !d.conflict && d.like == nil {
 				continue
 			}
 		}
@@ -248,6 +259,11 @@ func (w *work) list(c *comparison) {
 				it.Destination = d.d.Body
 			}
 		}
+		if d.like != nil {
+			it.Alike, it.Chosen, it.Default, it.CanBoth = true, d.like.keep, BothSides, true
+			it.Reason = d.like.reason
+			it.Source, it.Destination = d.s.Body, d.like.other.Body
+		}
 		w.items = append(w.items, it)
 	}
 	rank := func(it Item) int {
@@ -256,8 +272,10 @@ func (w *work) list(c *comparison) {
 			return 0
 		case it.Conflict:
 			return 1
+		case it.Alike:
+			return 2
 		}
-		return 2
+		return 3
 	}
 	sort.SliceStable(w.items, func(i, j int) bool { return rank(w.items[i]) < rank(w.items[j]) })
 }
@@ -307,7 +325,9 @@ func (m *Merger) write(tx *sql.Tx, c *comparison, w *work, label string) error {
 		case Add, Update, Both:
 			r := d.s.Record
 			var err error
-			if r.Body, err = m.Adapter.Map(r.Kind, r.Body, toLocal); err != nil {
+			if d.write != nil {
+				r = d.write.Record
+			} else if r.Body, err = m.Adapter.Map(r.Kind, r.Body, toLocal); err != nil {
 				return named(d, err)
 			}
 			if !d.kind.Content {

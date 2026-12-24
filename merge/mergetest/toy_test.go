@@ -15,7 +15,8 @@ import (
 
 // toy is a store with one kind for each rule: item (newest wins, has a
 // Ref), list (asked, both may stay), list_rev (content), entry (asked, a
-// child of a list, points at an item and a list_rev), plan and setting.
+// child of a list, points at an item and a list_rev), day (asked, but
+// blended), plan and setting. Items with one code look the same.
 type toy struct {
 	t      testing.TB
 	db     *sql.DB
@@ -32,6 +33,8 @@ type body struct {
 	Rev  string   `json:"rev,omitempty"` // a list_rev's key
 	N    int      `json:"n,omitempty"`
 	Use  []string `json:"use,omitempty"` // the plan's lists
+	Code string   `json:"code,omitempty"`
+	Done bool     `json:"done,omitempty"` // a day
 }
 
 func newToy(t testing.TB, name string) *toy {
@@ -65,7 +68,7 @@ func (s *toy) Ready(*sql.Tx) error {
 }
 func (s *toy) Kinds() []merge.Kind {
 	return []merge.Kind{{Name: "item", Rule: merge.Newest}, {Name: "list_rev", Content: true},
-		{Name: "list", Rule: merge.Ask, KeepBoth: true}, {Name: "entry", Rule: merge.Ask},
+		{Name: "list", Rule: merge.Ask, KeepBoth: true}, {Name: "entry", Rule: merge.Ask}, {Name: "day", Rule: merge.Ask},
 		{Name: "plan", Rule: merge.Plan}, {Name: "setting", Rule: merge.Setting}}
 }
 
@@ -143,6 +146,35 @@ func (s *toy) Meaning(kind string, b json.RawMessage) (any, error) {
 	v := parse(b)
 	v.Rev = ""
 	return v, nil
+}
+
+// Blend: a day is done when either says so, and a name goes before none.
+func (s *toy) Blend(src, dst merge.Record) (merge.Record, merge.Record, error) {
+	if src.Kind == "day" {
+		a, b := parse(src.Body), parse(dst.Body)
+		a.Done = a.Done || b.Done
+		b.Done = a.Done
+		if a.Name == "" {
+			a.Name = b.Name
+		} else if b.Name == "" {
+			b.Name = a.Name
+		}
+		src.Body, dst.Body = enc(a), enc(b)
+	}
+	return src, dst, nil
+}
+
+func (s *toy) Alike(kind string, src, dst []merge.Record) []merge.Pair {
+	var out []merge.Pair
+	for _, a := range src {
+		for _, b := range dst {
+			x, y := parse(a.Body), parse(b.Body)
+			if kind == "item" && x.Code != "" && x.Code == y.Code {
+				out = append(out, merge.Pair{Source: a.Key, Destination: b.Key, Sure: x.Name == y.Name, Reason: "the same code"})
+			}
+		}
+	}
+	return out
 }
 
 func (s *toy) Parent(r merge.Record) (string, string) {
@@ -278,15 +310,17 @@ func mergeWith(t testing.TB, src, dst *toy, id string, ch *merge.Choices, pick f
 	t.Helper()
 	h := stage(t, src, dst, id)
 	r := items(t, dst, id, *ch)
-	for _, it := range r.Items {
-		if it.Ask {
-			if ch.Items == nil {
-				ch.Items = map[string]string{}
+	for again := true; again; r = items(t, dst, id, *ch) {
+		again = false
+		for _, it := range r.Items {
+			if _, known := ch.Items[it.ID]; it.Ask || (it.Alike && !known) {
+				if ch.Items == nil {
+					ch.Items = map[string]string{}
+				}
+				ch.Items[it.ID], again = pick(it), true
 			}
-			ch.Items[it.ID] = pick(it)
 		}
 	}
-	r = items(t, dst, id, *ch)
 	got, err := dst.merger().Apply(id, *ch, "src", r.Token, h.Digest)
 	if err != nil {
 		t.Fatalf("apply: %v", err)

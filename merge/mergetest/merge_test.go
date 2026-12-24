@@ -421,7 +421,15 @@ func property(t *testing.T, rnd *rand.Rand) {
 		name := fmt.Sprintf("v%d", clock)
 		made++
 		key := fmt.Sprintf("%s-%03d", s.id, made)
-		switch rnd.Intn(10) {
+		switch rnd.Intn(12) {
+		case 10:
+			s.write("item", key, "", stamp, body{Name: fmt.Sprint("n", rnd.Intn(2)), Code: fmt.Sprint("c", rnd.Intn(3))})
+		case 11:
+			v := body{Done: rnd.Intn(2) == 0}
+			if rnd.Intn(2) == 0 {
+				v.Name = name
+			}
+			s.write("day", fmt.Sprint("day", rnd.Intn(3)), "", "", v)
 		case 0:
 			ref := ""
 			if rnd.Intn(2) == 0 {
@@ -544,7 +552,7 @@ func property(t *testing.T, rnd *rand.Rand) {
 		})
 		id = next()
 		stage(t, x, y, id)
-		if r := items(t, y, id, *ch); r.Changes != 0 || r.Conflicts != 0 || r.SourceState != r.DestinationState {
+		if r := items(t, y, id, *ch); r.Changes != 0 || r.Conflicts != 0 || r.Alike != 0 || r.SourceState != r.DestinationState {
 			t.Fatalf("round %d: not converged: %+v", round, r)
 		}
 	}

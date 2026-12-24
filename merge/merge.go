@@ -130,6 +130,36 @@ type Adapter interface {
 	Finish(tx *sql.Tx, written map[string]int) error
 }
 
+// Blender is an Adapter whose records can take a part of both versions: a
+// day is complete when either store says so.
+type Blender interface {
+	// Blend is asked about a record both sides changed. It returns both
+	// versions with whatever needs no question made equal. When they come
+	// out with one Meaning, that is what is kept; else the owner is asked
+	// between the two. Both come, and go back, under the destination's
+	// keys.
+	Blend(src, dst Record) (s, d Record, err error)
+}
+
+// Pair is a record of the source and one of the destination that may be
+// the same thing under two keys.
+type Pair struct {
+	Source, Destination string // their keys
+	// Sure marks them the same without asking. Else the owner is shown the
+	// pair, and both are kept unless they say otherwise.
+	Sure   bool
+	Reason string
+}
+
+// Matcher is an Adapter that finds such pairs.
+type Matcher interface {
+	// Alike looks for pairs among the live records of a kind that have no
+	// partner yet, the best first: of pairs that share a record only the
+	// first counts. What the source's point at is under the destination's
+	// keys already.
+	Alike(kind string, src, dst []Record) []Pair
+}
+
 // Host is the store a Merger works on.
 type Host interface {
 	// Locked runs fn while holding the lock every writer of the store

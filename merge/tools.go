@@ -16,7 +16,7 @@ var ToolNames = []string{"merge_export", "merge_stage", "merge_plan", "merge_app
 // merge may change.
 func Tools(merger func() *Merger, changes []string) []plugin.Tool {
 	mergeID := schema.String("The merge's id: made by the device, new for each merge, 8 to 64 characters.")
-	choices := schema.AnyObject("The owner's answers: {plan: store_id, settings: {key: store_id}, kinds: {kind: store_id or \"both\"}, items: {id: store_id or \"both\"}}.")
+	choices := schema.AnyObject("The owner's answers: {plan: store_id, settings: {key: store_id}, kinds: {kind: store_id or \"both\"}, items: {id: store_id or \"both\"}, alike: {kind: store_id}}. items also answers a pair that looks the same (alike in a plan), and alike all of a kind: the store whose version stands for the two.")
 	source := schema.String("What to call the source in the name of a record kept in both versions, like iPhone.")
 	from := schema.Integer("Where the page of items starts. Default 0.")
 	tool := func(name, effect, desc string, input map[string]any, run plugin.Handler) plugin.Tool {

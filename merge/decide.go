@@ -35,6 +35,9 @@ type Choices struct {
 	// in the report. An item's answer goes before its kind's.
 	Kinds map[string]string `json:"kinds,omitempty"`
 	Items map[string]string `json:"items,omitempty"`
+	// Alike answers every pair of a kind that looks the same: the store
+	// whose version is kept. Items answers one of them, and goes first.
+	Alike map[string]string `json:"alike,omitempty"`
 }
 
 // decision is what is known, and decided, about one record.
@@ -52,9 +55,27 @@ type decision struct {
 	reason string
 	// dflt is the default answer, for a conflict that is asked.
 	dflt string
+	// asS and asD are the two versions as a Blender made them, under the
+	// destination's keys; write is the one of them to write.
+	asS, asD, write *rec
+	// like is the pair this record is one of.
+	like *likeness
 }
 
-func (d *decision) id() string { return d.kind.Name + "/" + d.canon }
+func (d *decision) id() string {
+	if d.like != nil {
+		return d.like.id
+	}
+	return d.kind.Name + "/" + d.canon
+}
+
+// likeness is a pair that looks the same, and what the owner said.
+type likeness struct {
+	id     string
+	reason string
+	other  *rec   // the destination's
+	keep   string // the store whose version is kept, BothSides for two records
+}
 
 func live(r *rec) bool { return r != nil && !r.Deleted }
 
@@ -68,7 +89,9 @@ type comparison struct {
 	// toLocal gives the destination's key for a source's record.
 	toLocal map[id]string
 	aliases map[id]alias // by the source's key
-	mem     *memory      // what the merge starts from, by the destination's keys
+	known   []alias      // those of them an earlier merge found
+	likes   map[id]*likeness
+	mem     *memory // what the merge starts from, by the destination's keys
 }
 
 // compare pairs the records and decides about each. physical says which
@@ -76,8 +99,10 @@ type comparison struct {
 // left behind included.
 func (m *Merger) compare(src, dst *snapshot, ws []wire, h Header, own *memory, ch Choices, refs map[id]string, dstID string) (*comparison, error) {
 	c := &comparison{m: m, src: src, dst: dst, srcID: h.Store, dstID: dstID, ch: ch,
-		toLocal: map[id]string{}, aliases: map[id]alias{}}
-	c.pair(ws, h, own, refs)
+		toLocal: map[id]string{}, aliases: map[id]alias{}, likes: map[id]*likeness{}}
+	if err := c.pair(ws, h, own, refs); err != nil {
+		return nil, err
+	}
 	c.remembered(ws, h, own)
 
 	srcCanon := func(kind, key string) (string, bool) {
@@ -134,6 +159,7 @@ func (m *Merger) compare(src, dst *snapshot, ws []wire, h Header, own *memory, c
 		d := &decision{kind: k, s: r, key: c.toLocal[at], canon: canon}
 		d.d = dst.by[id{r.Kind, d.key}]
 		d.base = c.mem.Base[id{r.Kind, d.key}]
+		d.like = c.likes[at]
 		paired[id{r.Kind, d.key}] = true
 		c.all = append(c.all, d)
 	}
@@ -146,16 +172,30 @@ func (m *Merger) compare(src, dst *snapshot, ws []wire, h Header, own *memory, c
 		c.all = append(c.all, &decision{kind: k, d: r, key: r.Key, canon: canon, base: c.mem.Base[id{r.Kind, r.Key}], out: Keep})
 	}
 	for _, d := range c.all {
-		if !d.kind.Content {
-			d.first()
+		if d.kind.Content {
+			continue
+		}
+		d.first()
+		if d.like != nil && d.like.keep != BothSides {
+			d.conflict = false
+			if d.out != Same {
+				d.out = Keep
+				if d.like.keep == c.srcID {
+					d.out = Update
+				}
+			}
+		}
+		if err := c.blend(d, dstCanon); err != nil {
+			return nil, err
 		}
 	}
 	return c, c.settle()
 }
 
 // pair finds, for every source record, the destination's key for it: by
-// what an earlier merge remembered, by key, or by Ref.
-func (c *comparison) pair(ws []wire, h Header, own *memory, refs map[id]string) {
+// what an earlier merge remembered, by key, by Ref, or by what a Matcher
+// says of it.
+func (c *comparison) pair(ws []wire, h Header, own *memory, refs map[id]string) error {
 	taken := map[id]bool{} // destination records with a partner
 	set := func(kind, s, d, canon string) {
 		c.toLocal[id{kind, s}] = d
@@ -185,6 +225,9 @@ func (c *comparison) pair(ws []wire, h Header, own *memory, refs map[id]string) 
 			set(a.Kind, a.Peer, a.Local, a.Canon)
 		}
 	}
+	for _, a := range c.aliases {
+		c.known = append(c.known, a)
+	}
 	for _, r := range c.src.recs {
 		if c.dst.by[id{r.Kind, r.Key}] != nil && free(r.Kind, r.Key, r.Key) {
 			set(r.Kind, r.Key, r.Key, r.Key)
@@ -198,10 +241,136 @@ func (c *comparison) pair(ws []wire, h Header, own *memory, refs map[id]string) 
 			set(r.Kind, r.Key, key, min(r.Key, key))
 		}
 	}
+	if err := c.match(free, set); err != nil {
+		return err
+	}
 	for _, r := range c.src.recs {
 		if _, done := c.toLocal[id{r.Kind, r.Key}]; !done {
 			c.toLocal[id{r.Kind, r.Key}] = r.Key
 		}
+	}
+	return nil
+}
+
+// match pairs what a Matcher finds, one kind after the other, so that a
+// kind is compared once what it points at has its partners.
+func (c *comparison) match(free func(kind, s, d string) bool, set func(kind, s, d, canon string)) error {
+	ma, ok := c.m.Adapter.(Matcher)
+	if !ok {
+		return nil
+	}
+	toLocal := func(kind, key string) (string, bool) {
+		if v, ok := c.toLocal[id{kind, key}]; ok {
+			return v, true
+		}
+		return key, true
+	}
+	hasPartner := map[id]bool{}
+	for at, key := range c.toLocal {
+		hasPartner[id{at.kind, key}] = true
+	}
+	for _, k := range c.m.Adapter.Kinds() {
+		if k.Content || k.Rule == Plan || k.Rule == Setting {
+			continue
+		}
+		var src, dst []Record
+		for _, r := range c.src.recs {
+			if _, done := c.toLocal[id{k.Name, r.Key}]; r.Kind != k.Name || r.Deleted || done {
+				continue
+			}
+			x := r.Record
+			var err error
+			if x.Body, err = c.m.Adapter.Map(x.Kind, x.Body, toLocal); err != nil {
+				return refuse("the source's %s %s: %v", x.Kind, x.Key, err)
+			}
+			src = append(src, x)
+		}
+		for _, r := range c.dst.recs {
+			if r.Kind == k.Name && !r.Deleted && !hasPartner[id{k.Name, r.Key}] {
+				dst = append(dst, r.Record)
+			}
+		}
+		if len(src) == 0 || len(dst) == 0 {
+			continue
+		}
+		used := map[string]bool{}
+		for _, p := range ma.Alike(k.Name, src, dst) {
+			s, d := c.src.by[id{k.Name, p.Source}], c.dst.by[id{k.Name, p.Destination}]
+			if s == nil || d == nil || used["s"+p.Source] || used["d"+p.Destination] || !free(k.Name, p.Source, p.Destination) {
+				continue
+			}
+			used["s"+p.Source], used["d"+p.Destination] = true, true
+			first, last := min(p.Source, p.Destination), max(p.Source, p.Destination)
+			if p.Sure {
+				set(k.Name, p.Source, p.Destination, first)
+				continue
+			}
+			l := &likeness{id: k.Name + "/" + first + "~" + last, reason: p.Reason, other: d, keep: BothSides}
+			if v, ok := c.ch.Items[l.id]; ok {
+				l.keep = v
+			} else if v, ok := c.ch.Alike[k.Name]; ok {
+				l.keep = v
+			}
+			c.likes[id{k.Name, p.Source}] = l
+			switch l.keep {
+			case BothSides:
+			case c.srcID, c.dstID:
+				set(k.Name, p.Source, p.Destination, first)
+			default:
+				return refuse("the choice for %s names neither store", l.id)
+			}
+		}
+	}
+	return nil
+}
+
+// blend has a Blender settle what it can of a conflict.
+func (c *comparison) blend(d *decision, dstCanon MapID) error {
+	bl, ok := c.m.Adapter.(Blender)
+	if !ok || !d.conflict || !live(d.s) || !live(d.d) || d.kind.Rule == Plan || d.kind.Rule == Setting {
+		return nil
+	}
+	s := d.s.Record
+	s.Key = d.key
+	var err error
+	if s.Body, err = c.m.Adapter.Map(s.Kind, s.Body, func(kind, key string) (string, bool) {
+		if v, ok := c.toLocal[id{kind, key}]; ok {
+			return v, true
+		}
+		return key, false
+	}); err != nil {
+		return refuse("the source's %s: %v", d.id(), err)
+	}
+	x, y, err := bl.Blend(s, d.d.Record)
+	if err != nil {
+		return err
+	}
+	d.asS, d.asD = &rec{Record: x}, &rec{Record: y}
+	for _, r := range []*rec{d.asS, d.asD} {
+		if r.canon, err = c.m.hash(r.Record, dstCanon); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// take uses the source's or the destination's version of a record both
+// changed, as blended.
+func (d *decision) take(source bool) {
+	x := d.asD
+	if source {
+		x = d.asS
+	}
+	switch {
+	case x == nil && source:
+		d.out = Update
+		if d.s.Deleted {
+			d.out = Delete
+		}
+	case x == nil || x.canon == d.d.canon:
+		d.out = Keep
+	default:
+		d.out, d.write = Update, x
 	}
 }
 
@@ -305,7 +474,9 @@ func (c *comparison) settle() error {
 			kind, key := c.parent(d)
 			p := byKey[id{kind, key}]
 			if key != "" && p != nil && p.s != nil && p.d != nil && p.s.Deleted != p.d.Deleted {
-				c.follow(d, p)
+				if err := c.follow(d, p); err != nil {
+					return err
+				}
 				continue
 			}
 			if d.conflict {
@@ -331,19 +502,23 @@ func (c *comparison) parent(d *decision) (kind, key string) {
 }
 
 // follow decides about a record whose parent only one side removed.
-func (c *comparison) follow(d, p *decision) {
-	d.conflict, d.ask = false, false
+func (c *comparison) follow(d, p *decision) error {
 	removed := p.out == Delete || (p.out == Keep && p.d.Deleted)
+	if !removed && live(d.d) && live(d.s) {
+		// Both hold it, although one had removed its parent: the parent
+		// says nothing about it.
+		if d.conflict {
+			return c.answer(d)
+		}
+		return nil
+	}
+	d.conflict, d.ask = false, false
 	switch {
 	case removed && live(d.d):
 		d.out, d.reason = Delete, "what it belongs to is removed"
 	case removed && live(d.s):
 		d.out, d.reason = Skip, "what it belongs to was removed here"
 	case removed:
-		d.out = Same
-	case live(d.d) && live(d.s) && d.s.canon != d.d.canon:
-		d.out = Keep
-	case live(d.d) && live(d.s):
 		d.out = Same
 	case live(d.d):
 		d.out = Keep
@@ -354,6 +529,7 @@ func (c *comparison) follow(d, p *decision) {
 	default:
 		d.out = Same
 	}
+	return nil
 }
 
 // answer settles one conflict.
@@ -377,12 +553,16 @@ func (c *comparison) answer(d *decision) error {
 			return refuse("the choice for %s names neither store", d.id())
 		}
 		return nil
-	case Newest:
+	}
+	if d.asS != nil && d.asS.canon == d.asD.canon {
+		d.reason = "changed on both sides, and both changes are kept"
+		d.take(false)
+		return nil
+	}
+	if d.kind.Rule == Newest {
 		if live(d.s) && live(d.d) {
-			d.out, d.reason = Keep, "edited on both sides, the later edit is kept"
-			if later(d.s, d.d) {
-				d.out = Update
-			}
+			d.reason = "edited on both sides, the later edit is kept"
+			d.take(later(d.s, d.d))
 			return nil
 		}
 	}
@@ -413,13 +593,8 @@ func (c *comparison) answer(d *decision) error {
 		d.ask, want = true, d.dflt
 	}
 	switch want {
-	case c.dstID:
-		d.out = Keep
-	case c.srcID:
-		d.out = Update
-		if d.s.Deleted {
-			d.out = Delete
-		}
+	case c.dstID, c.srcID:
+		d.take(want == c.srcID)
 	case BothSides:
 		if !d.kind.KeepBoth || !live(d.s) || !live(d.d) {
 			return refuse("%s cannot be kept in both versions", d.id())
