@@ -5,12 +5,15 @@ build: ## Build every package and the example plugin
 
 test: ## Run all tests
 	go test ./... -count=1
+	cd merge/mergetest && GOWORK=off go test ./... -count=1
 
 test-race: ## Run all tests with the race detector
 	go test ./... -race -count=1
+	cd merge/mergetest && GOWORK=off go test ./... -race -short -count=1
 
 vet: ## Run go vet
 	go vet ./...
+	cd merge/mergetest && GOWORK=off go vet ./...
 
 fmt: ## Format the code
 	gofmt -w .

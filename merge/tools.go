@@ -1,0 +1,168 @@
+package merge
+
+import (
+	"fmt"
+
+	"github.com/jefflaplante/aegis-plugin-sdk/plugin"
+	"github.com/jefflaplante/aegis-plugin-sdk/schema"
+)
+
+// ToolNames are the tools Tools makes, for a gateway's device_tools list.
+var ToolNames = []string{"merge_export", "merge_stage", "merge_plan", "merge_apply", "merge_settle", "merge_undo", "merge_receipts"}
+
+// Tools are the merge's tools, for the owner's devices and the command
+// line only: never the agent, a tap or the timer. merger is called when a
+// tool runs, once the plugin's store is open. changes names the views a
+// merge may change.
+func Tools(merger func() *Merger, changes []string) []plugin.Tool {
+	mergeID := schema.String("The merge's id: made by the device, new for each merge, 8 to 64 characters.")
+	choices := schema.AnyObject("The owner's answers: {plan: store_id, settings: {key: store_id}, kinds: {kind: store_id or \"both\"}, items: {id: store_id or \"both\"}}.")
+	source := schema.String("What to call the source in the name of a record kept in both versions, like iPhone.")
+	from := schema.Integer("Where the page of items starts. Default 0.")
+	tool := func(name, effect, desc string, input map[string]any, run plugin.Handler) plugin.Tool {
+		t := plugin.Tool{Name: name, Effect: effect, Description: desc + " For the owner's devices, not the agent.",
+			Input: input, Origins: plugin.Uploaders, Run: run}
+		if effect == plugin.Write {
+			t.Changes = changes
+		}
+		return t
+	}
+	return []plugin.Tool{
+		tool("merge_export", plugin.Read, "One page of everything this store holds, for merging it into another store.",
+			schema.Object(map[string]any{
+				"peer":   schema.String("The store_id of the store it goes to."),
+				"page":   schema.Integer("The page, from 1; 0 is the header alone."),
+				"digest": schema.String("The digest of the first page's header. Leave out for the first."),
+			}, "peer"),
+			func(c *plugin.Call) (*plugin.Result, error) {
+				var a struct {
+					Peer   string `json:"peer"`
+					Page   int    `json:"page"`
+					Digest string `json:"digest"`
+				}
+				if err := c.Decode(&a); err != nil {
+					return nil, err
+				}
+				p, err := merger().Export(a.Peer, a.Page, a.Digest)
+				if err != nil {
+					return nil, err
+				}
+				return plugin.OK(fmt.Sprintf("Page %d of %d.", p.Page, p.Pages), p), nil
+			}),
+		tool("merge_stage", plugin.Write, "Keep one page of another store's export for a merge. Changes no record.",
+			schema.Object(map[string]any{
+				"merge":  mergeID,
+				"header": schema.AnyObject("The export's header, as it came."),
+				"page":   schema.Integer("The page, from 1."),
+				"pages":  schema.Integer("How many there are."),
+				"sha256": schema.String("The page's sha256, as it came."),
+				"data":   schema.String("The page's data, as it came."),
+			}, "merge", "header", "page", "pages", "sha256", "data"),
+			func(c *plugin.Call) (*plugin.Result, error) {
+				var a struct {
+					Merge string `json:"merge"`
+					Page
+				}
+				if err := c.Decode(&a); err != nil {
+					return nil, err
+				}
+				have, err := merger().Stage(a.Merge, &a.Page)
+				if err != nil {
+					return nil, err
+				}
+				return unchanged(fmt.Sprintf("%d of %d pages are here.", have, a.Pages), map[string]int{"have": have, "pages": a.Pages}), nil
+			}),
+		tool("merge_plan", plugin.Write, "What merging the staged source would do, with the conflicts to answer. It runs the merge and takes it back: no record changes.",
+			schema.Object(map[string]any{"merge": mergeID, "choices": choices, "source_name": source, "from": from}, "merge"),
+			func(c *plugin.Call) (*plugin.Result, error) {
+				var a struct {
+					Merge   string  `json:"merge"`
+					Choices Choices `json:"choices"`
+					Name    string  `json:"source_name"`
+					From    int     `json:"from"`
+				}
+				if err := c.Decode(&a); err != nil {
+					return nil, err
+				}
+				r, err := merger().Plan(a.Merge, a.Choices, a.Name, a.From)
+				if err != nil {
+					return nil, err
+				}
+				return unchanged(fmt.Sprintf("%d changes, %d conflicts, %d to answer.", r.Changes, r.Conflicts, r.Unanswered), r), nil
+			}),
+		tool("merge_apply", plugin.Write, "Merge as planned, after a backup. Refused when either store or the choices changed since the plan. The same merge again answers with its receipt.",
+			schema.Object(map[string]any{"merge": mergeID, "choices": choices, "source_name": source,
+				"plan_token":    schema.String("The plan's plan_token."),
+				"source_digest": schema.String("The source's digest, read again just now (merge_export with page 0)."),
+			}, "merge", "plan_token", "source_digest"),
+			func(c *plugin.Call) (*plugin.Result, error) {
+				var a struct {
+					Merge   string  `json:"merge"`
+					Choices Choices `json:"choices"`
+					Name    string  `json:"source_name"`
+					Token   string  `json:"plan_token"`
+					Digest  string  `json:"source_digest"`
+				}
+				if err := c.Decode(&a); err != nil {
+					return nil, err
+				}
+				r, err := merger().Apply(a.Merge, a.Choices, a.Name, a.Token, a.Digest)
+				if err != nil {
+					return nil, err
+				}
+				return plugin.OK(fmt.Sprintf("Merged: %d changes.", r.Changes), r), nil
+			}),
+		tool("merge_settle", plugin.Write, "Note in the source's log that it was merged into another store. Changes no record.",
+			schema.Object(map[string]any{"receipt": schema.AnyObject("The answer of merge_apply.")}, "receipt"),
+			func(c *plugin.Call) (*plugin.Result, error) {
+				var a struct {
+					Receipt Report `json:"receipt"`
+				}
+				if err := c.Decode(&a); err != nil {
+					return nil, err
+				}
+				if err := merger().Settle(&a.Receipt); err != nil {
+					return nil, err
+				}
+				return unchanged("Noted.", nil), nil
+			}),
+		tool("merge_undo", plugin.Write, "Take back the newest merge into this store. Refused when what it wrote was changed or used since.",
+			schema.Object(map[string]any{"merge": mergeID}, "merge"),
+			func(c *plugin.Call) (*plugin.Result, error) {
+				var a struct {
+					Merge string `json:"merge"`
+				}
+				if err := c.Decode(&a); err != nil {
+					return nil, err
+				}
+				r, err := merger().Undo(a.Merge)
+				if err != nil {
+					return nil, err
+				}
+				return plugin.OK("The merge is undone.", r), nil
+			}),
+		tool("merge_receipts", plugin.Read, "The merges this store took part in, newest first; with merge, that one with its records.",
+			schema.Object(map[string]any{"merge": schema.String("One merge's id."), "from": from}),
+			func(c *plugin.Call) (*plugin.Result, error) {
+				var a struct {
+					Merge string `json:"merge"`
+					From  int    `json:"from"`
+				}
+				if err := c.Decode(&a); err != nil {
+					return nil, err
+				}
+				rs, err := merger().Receipts(a.Merge, a.From)
+				if err != nil {
+					return nil, err
+				}
+				return plugin.OK(fmt.Sprintf("%d merges.", len(rs)), map[string]any{"receipts": rs}), nil
+			}),
+	}
+}
+
+// unchanged is a success that redraws no view.
+func unchanged(content string, data any) *plugin.Result {
+	r := plugin.OK(content, data)
+	r.Changed = []string{}
+	return r
+}
