@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sort"
 	"time"
 )
 
@@ -123,11 +124,18 @@ func wires(snap *snapshot, mem *memory) []wire {
 		at := id{r.Kind, r.Key}
 		out = append(out, wire{Record: r.Record, Base: mem.Base[at], PeerKey: aliases[at].Peer, Canon: aliases[at].Canon})
 	}
-	for at, base := range mem.Base {
+	// In a fixed order: every page is a call of its own, and all have to cut
+	// the same list.
+	var absent []id
+	for at := range mem.Base {
 		if snap.by[at] == nil {
-			out = append(out, wire{Record: Record{Kind: at.kind, Key: at.key}, Base: base,
-				PeerKey: aliases[at].Peer, Canon: aliases[at].Canon, Absent: true})
+			absent = append(absent, at)
 		}
+	}
+	sort.Slice(absent, func(i, j int) bool { return absent[i].String() < absent[j].String() })
+	for _, at := range absent {
+		out = append(out, wire{Record: Record{Kind: at.kind, Key: at.key}, Base: mem.Base[at],
+			PeerKey: aliases[at].Peer, Canon: aliases[at].Canon, Absent: true})
 	}
 	return out
 }

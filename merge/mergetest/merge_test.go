@@ -564,3 +564,29 @@ func diff(got, want map[string]merge.Record) string {
 	}
 	return out
 }
+
+// Every page is a call of its own, so all of them have to cut one list in
+// one order, the remembered records the store has lost included.
+func TestExportOrderIsFixed(t *testing.T) {
+	a, b := pair(t)
+	for i := range 30 {
+		a.write("item", fmt.Sprintf("i%02d", i), "", at(1), body{Name: "x"})
+	}
+	mergeWith(t, a, b, "merge-01", &merge.Choices{}, byDefault)
+	if _, err := b.db.Exec(`DELETE FROM r WHERE kind = 'item'`); err != nil {
+		t.Fatal(err)
+	}
+	first := ""
+	for range 5 {
+		p, err := b.merger().Export(a.id, 1, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first == "" {
+			first = p.SHA256
+		}
+		if p.SHA256 != first {
+			t.Fatal("the same store was exported in another order")
+		}
+	}
+}
