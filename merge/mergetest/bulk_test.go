@@ -132,6 +132,12 @@ func (a *adder) Add(_ merge.Chunk, rows []json.RawMessage) (merge.Added, error) 
 			return out, err
 		case have == r.N:
 			continue
+		case r.N < 0: // a tombstone
+			out.Removed = map[string]int{r.Group: out.Removed[r.Group] + 1}
+			u.Had = &have
+		case have < 0:
+			out.Kept++
+			continue
 		case have > r.N:
 			out.Kept++
 			continue
@@ -291,6 +297,25 @@ func TestBulkRows(t *testing.T) {
 	bulkMerge(t, a, b, "merge-04")
 	if !reflect.DeepEqual(b.all(), after) {
 		t.Fatalf("made again: %v", b.all())
+	}
+}
+
+// A tombstone takes the row away in the other store, is counted, and comes
+// back with undo.
+func TestBulkRemoved(t *testing.T) {
+	a, b := newBulky(t, "store-a"), newBulky(t, "store-b")
+	a.set("heart", "01", "k", -1)
+	b.set("heart", "01", "k", 5)
+	before := b.all()
+	if r := bulkMerge(t, b, a, "merge-00"); *r.Rows["heart"] != (merge.RowCount{Kept: 1}) || r.Changes != 0 || a.all()[0].N != -1 {
+		t.Fatalf("%+v %v", r.Rows["heart"], a.all())
+	}
+	r := bulkMerge(t, a, b, "merge-01")
+	if *r.Rows["heart"] != (merge.RowCount{Removed: 1}) || r.Changes != 1 || b.all()[0].N != -1 {
+		t.Fatalf("%+v %v", r.Rows["heart"], b.all())
+	}
+	if _, err := b.merger().Undo("merge-01"); err != nil || !reflect.DeepEqual(b.all(), before) {
+		t.Fatalf("%v %v", b.all(), err)
 	}
 }
 

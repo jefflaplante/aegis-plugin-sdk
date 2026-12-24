@@ -10,22 +10,27 @@ import (
 
 // Some stores hold rows a device read off a source of its own and can read
 // again: hourly heart rates from Apple Health. There are a hundred
-// thousand of them, nobody edits them, and a row that is missing was not
-// removed by anyone (old ones are pruned). Comparing each with a base, as
-// records are, takes hundreds of megabytes on a phone. They are only ever
-// added: the stores compare digests of chunks (a type and a month), the
-// source sends the chunks that differ, and the destination adds the rows
-// it lacks. What was added is journaled, for undo.
+// thousand of them, nobody edits them, and a row that is missing says
+// nothing (old ones are pruned). Comparing each with a base, as records
+// are, takes hundreds of megabytes on a phone. So they are added: the
+// stores compare digests of chunks (a type and a month), the source sends
+// the chunks that differ, and the destination adds the rows it lacks. A
+// store that is told of a removal keeps a tombstone, as a row like the
+// others, and adding that one removes the row it names. What changed is
+// journaled, for undo.
 
 // Chunk is a part of such rows. Two stores with the same rows have the
 // same chunks with the same digests.
 type Chunk struct {
 	Name string `json:"name"`
 	// Group is what the owner knows the rows as ("sleep"), and what a
-	// store may be closed to (Gated).
+	// store may be closed to (Gated). It is empty for rows of which the
+	// store cannot say.
 	Group  string `json:"group"`
 	Digest string `json:"digest"`
-	N      int    `json:"n"`
+	// N is how many rows are reported as left out of a closed store: 0
+	// for tombstones.
+	N int `json:"n"`
 }
 
 // Bulk is an Adapter with such rows. A chunk is read whole, so it has at
@@ -55,6 +60,8 @@ type Added struct {
 	// Replaced rows were more complete at the source; Kept ones differ,
 	// and the destination's stay.
 	Added, Replaced, Kept int
+	// Removed counts, by group, the rows that tombstones took away.
+	Removed map[string]int
 	// Undo is what TakeBack needs to reverse it.
 	Undo []json.RawMessage
 }
@@ -71,6 +78,8 @@ type RowCount struct {
 	Added    int `json:"added"`
 	Replaced int `json:"replaced,omitempty"`
 	Kept     int `json:"kept,omitempty"`
+	// Removed rows were deleted at the source.
+	Removed int `json:"removed,omitempty"`
 	// Omitted counts the source's records and rows of a group this store
 	// is closed to. They were not sent.
 	Omitted int `json:"omitted,omitempty"`
@@ -244,9 +253,14 @@ func (m *Merger) addRows(tx *sql.Tx, mergeID string, closed *held, r *Report, ke
 			if err != nil {
 				return fmt.Errorf("%s: %w", w.Chunk.Name, err)
 			}
-			if c := count(w.Chunk.Group); got.Added+got.Replaced+got.Kept > 0 {
+			if got.Added+got.Replaced+got.Kept > 0 {
+				c := count(w.Chunk.Group)
 				c.Added, c.Replaced, c.Kept = c.Added+got.Added, c.Replaced+got.Replaced, c.Kept+got.Kept
 				r.Changes += got.Added + got.Replaced
+			}
+			for g, n := range got.Removed {
+				count(g).Removed += n
+				r.Changes += n
 			}
 			if err := journal(got.Undo); err != nil {
 				return err
