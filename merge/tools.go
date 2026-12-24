@@ -8,7 +8,7 @@ import (
 )
 
 // ToolNames are the tools Tools makes, for a gateway's device_tools list.
-var ToolNames = []string{"merge_state", "merge_export", "merge_stage", "merge_plan", "merge_apply", "merge_settle", "merge_undo", "merge_receipts"}
+var ToolNames = []string{"merge_state", "merge_export", "merge_stage", "merge_plan", "merge_apply", "merge_settle", "merge_undo", "merge_cancel", "merge_receipts"}
 
 // Tools are the merge's tools, for the owner's devices and the command
 // line only: never the agent, a tap or the timer. merger is called when a
@@ -16,6 +16,7 @@ var ToolNames = []string{"merge_state", "merge_export", "merge_stage", "merge_pl
 // merge may change.
 func Tools(merger func() *Merger, changes []string) []plugin.Tool {
 	mergeID := schema.String("The merge's id: made by the device, new for each merge, 8 to 64 characters.")
+	attempt := schema.String("A name for this one try, new for each call that is sent: 8 to 64 characters. merge_cancel takes it when no answer came.")
 	choices := schema.AnyObject("The owner's answers: {plan: store_id, settings: {key: store_id}, kinds: {kind: store_id or \"both\"}, items: {id: store_id or \"both\"}, alike: {kind: store_id}}. items also answers a pair that looks the same (alike in a plan), and alike all of a kind: the store whose version stands for the two.")
 	source := schema.String("What to call the source in the name of a record kept in both versions, like iPhone.")
 	from := schema.Integer("Where the page of items starts. Default 0.")
@@ -105,7 +106,7 @@ func Tools(merger func() *Merger, changes []string) []plugin.Tool {
 				return unchanged(fmt.Sprintf("%d changes, %d conflicts, %d to answer.", r.Changes, r.Conflicts, r.Unanswered), r), nil
 			}),
 		tool("merge_apply", plugin.Write, "Merge as planned, after a backup. Refused when either store or the choices changed since the plan. The same merge again answers with its receipt.",
-			schema.Object(map[string]any{"merge": mergeID, "choices": choices, "source_name": source,
+			schema.Object(map[string]any{"merge": mergeID, "attempt": attempt, "choices": choices, "source_name": source,
 				"plan_token":    schema.String("The plan's plan_token."),
 				"source_digest": schema.String("The source's digest, read again just now (merge_export with page 0)."),
 			}, "merge", "plan_token", "source_digest"),
@@ -114,13 +115,14 @@ func Tools(merger func() *Merger, changes []string) []plugin.Tool {
 					Merge   string  `json:"merge"`
 					Choices Choices `json:"choices"`
 					Name    string  `json:"source_name"`
+					Attempt string  `json:"attempt"`
 					Token   string  `json:"plan_token"`
 					Digest  string  `json:"source_digest"`
 				}
 				if err := c.Decode(&a); err != nil {
 					return nil, err
 				}
-				r, err := merger().Apply(a.Merge, a.Choices, a.Name, a.Token, a.Digest)
+				r, err := merger().ApplyAttempt(a.Merge, a.Attempt, a.Choices, a.Name, a.Token, a.Digest)
 				if err != nil {
 					return nil, err
 				}
@@ -141,19 +143,43 @@ func Tools(merger func() *Merger, changes []string) []plugin.Tool {
 				return unchanged("Noted.", nil), nil
 			}),
 		tool("merge_undo", plugin.Write, "Take back the newest merge into this store. Refused when what it wrote was changed or used since.",
-			schema.Object(map[string]any{"merge": mergeID}, "merge"),
+			schema.Object(map[string]any{"merge": mergeID, "attempt": attempt}, "merge"),
 			func(c *plugin.Call) (*plugin.Result, error) {
 				var a struct {
-					Merge string `json:"merge"`
+					Merge   string `json:"merge"`
+					Attempt string `json:"attempt"`
 				}
 				if err := c.Decode(&a); err != nil {
 					return nil, err
 				}
-				r, err := merger().Undo(a.Merge)
+				r, err := merger().UndoAttempt(a.Merge, a.Attempt)
 				if err != nil {
 					return nil, err
 				}
 				return plugin.OK("The merge is undone.", r), nil
+			}),
+		tool("merge_cancel", plugin.Write, "After a merge_apply or merge_undo that got no answer: refuses that try from now on, should it still arrive, and answers with the merge's receipt, or none when it was not made. Changes no record.",
+			schema.Object(map[string]any{"merge": mergeID, "from": from,
+				"attempt": schema.String("The attempt that was sent. Without one nothing is cancelled."),
+			}, "merge"),
+			func(c *plugin.Call) (*plugin.Result, error) {
+				var a struct {
+					Merge   string `json:"merge"`
+					Attempt string `json:"attempt"`
+					From    int    `json:"from"`
+				}
+				if err := c.Decode(&a); err != nil {
+					return nil, err
+				}
+				r, err := merger().Cancel(a.Merge, a.Attempt, a.From)
+				if err != nil {
+					return nil, err
+				}
+				rs := []*Report{}
+				if r != nil {
+					rs = append(rs, r)
+				}
+				return unchanged(fmt.Sprintf("%d merges.", len(rs)), map[string]any{"receipts": rs}), nil
 			}),
 		tool("merge_receipts", plugin.Read, "The merges this store took part in, newest first; with merge, that one with its records.",
 			schema.Object(map[string]any{"merge": schema.String("One merge's id."), "from": from}),

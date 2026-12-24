@@ -16,7 +16,13 @@ import (
 // What the merge had added is buried and marked (merge_void): a later
 // merge treats it as not there, so it neither removes the source's
 // original nor stops it from being added again.
-func (m *Merger) Undo(mergeID string) (*Report, error) {
+func (m *Merger) Undo(mergeID string) (*Report, error) { return m.UndoAttempt(mergeID, "") }
+
+// UndoAttempt is Undo with a name for this try, for Cancel.
+func (m *Merger) UndoAttempt(mergeID, attempt string) (*Report, error) {
+	if err := checkAttempt(attempt); err != nil {
+		return nil, err
+	}
 	var out *Report
 	err := m.Host.Locked(func(db *sql.DB) error {
 		var state string
@@ -54,7 +60,12 @@ func (m *Merger) Undo(mergeID string) (*Report, error) {
 		if err != nil {
 			return err
 		}
-		if err := m.tx(db, func(tx *sql.Tx) error { return m.reverse(tx, mergeID, out) }); err != nil {
+		if err := m.tx(db, func(tx *sql.Tx) error {
+			if err := notCancelled(tx, attempt); err != nil {
+				return err
+			}
+			return m.reverse(tx, mergeID, out)
+		}); err != nil {
 			os.Remove(backup)
 			return err
 		}

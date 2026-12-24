@@ -55,6 +55,10 @@ type Report struct {
 	Alike int `json:"alike,omitempty"`
 	// Changes counts the records the merge writes in the destination.
 	Changes int `json:"changes"`
+	// Left counts, by kind, the live records of the source that the
+	// destination has in another version, or not at all, after this merge:
+	// what only the source still holds. Rows counts its own.
+	Left map[string]int `json:"left,omitempty"`
 	// Rows counts, by group, the rows a device can read again (Bulk), and
 	// what was left at the source because this store is closed to it.
 	Rows map[string]*RowCount `json:"rows,omitempty"`
@@ -239,6 +243,16 @@ func (m *Merger) run(tx *sql.Tx, mergeID string, ch Choices, label string, apply
 	return w, m.at("remembered")
 }
 
+// leaves is whether the source's version of a record stays with the source
+// alone.
+func (d *decision) leaves() bool {
+	if !live(d.s) || (d.out != Keep && d.out != Skip) {
+		return false
+	}
+	// Blended: what the source had is in the version kept.
+	return d.asS == nil || d.asD == nil || d.asS.canon != d.asD.canon
+}
+
 // list fills the report from the decisions.
 func (w *work) list(c *comparison) {
 	r := w.report
@@ -250,6 +264,12 @@ func (w *work) list(c *comparison) {
 			r.Counts[d.kind.Name] = map[Outcome]int{}
 		}
 		r.Counts[d.kind.Name][d.out]++
+		if d.leaves() {
+			if r.Left == nil {
+				r.Left = map[string]int{}
+			}
+			r.Left[d.kind.Name]++
+		}
 		if d.conflict {
 			r.Conflicts++
 		}
@@ -461,6 +481,14 @@ func (m *Merger) Plan(mergeID string, ch Choices, label string, from int) (*Repo
 // read again just before: this store cannot see the source itself. The
 // same merge again answers with its receipt and changes nothing.
 func (m *Merger) Apply(mergeID string, ch Choices, label, token, sourceDigest string) (*Report, error) {
+	return m.ApplyAttempt(mergeID, "", ch, label, token, sourceDigest)
+}
+
+// ApplyAttempt is Apply with a name for this try, for Cancel.
+func (m *Merger) ApplyAttempt(mergeID, attempt string, ch Choices, label, token, sourceDigest string) (*Report, error) {
+	if err := checkAttempt(attempt); err != nil {
+		return nil, err
+	}
 	label, err := cleanLabel(label)
 	if err != nil {
 		return nil, err
@@ -483,6 +511,9 @@ func (m *Merger) Apply(mergeID string, ch Choices, label, token, sourceDigest st
 			return err
 		}
 		err = m.tx(db, func(tx *sql.Tx) error {
+			if err := notCancelled(tx, attempt); err != nil {
+				return err
+			}
 			w, err := m.run(tx, mergeID, ch, label, true)
 			if err != nil {
 				return err
