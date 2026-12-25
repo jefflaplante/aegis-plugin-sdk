@@ -41,6 +41,27 @@ jobs:
       - name: Test (race)
         run: make test-race
 
+  merge-tests:
+    name: merge tests (race)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      # A module of its own, which needs a newer Go than the SDK's go.mod
+      # names.
+      - name: Set up Go
+        uses: actions/setup-go@v7
+        with:
+          go-version-file: 'merge/mergetest/go.mod'
+          cache-dependency-path: 'merge/mergetest/go.sum'
+
+      - name: Vet
+        run: make merge-vet
+
+      - name: Test (race)
+        run: make merge-test-race
+
   staticcheck:
     name: staticcheck
     runs-on: ubuntu-latest
