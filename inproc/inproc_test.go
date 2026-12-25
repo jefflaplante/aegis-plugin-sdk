@@ -75,11 +75,7 @@ func (f *fixture) reader() *plugin.Plugin {
 					return plugin.OK("w", nil), nil
 				}},
 			{Name: "boom", Description: "Panics.", Effect: plugin.Read,
-				Run: func(c *plugin.Call) (*plugin.Result, error) {
-					var m map[string]int
-					m["x"] = 1
-					return nil, nil
-				}},
+				Run: func(c *plugin.Call) (*plugin.Result, error) { panic("reading went wrong") }},
 		},
 		Views: []plugin.View{
 			{Name: "tile", Title: "Tile", Description: "Draws the peer.", Needs: []protocol.Need{need},
