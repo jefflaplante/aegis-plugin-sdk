@@ -88,18 +88,28 @@ func Tools(merger func() *Merger, changes []string) []plugin.Tool {
 				return unchanged(fmt.Sprintf("%d of %d pages are here.", have, a.Pages), map[string]int{"have": have, "pages": a.Pages}), nil
 			}),
 		tool("merge_plan", plugin.Write, "What merging the staged source would do, with the conflicts to answer. It runs the merge and takes it back: no record changes.",
-			schema.Object(map[string]any{"merge": mergeID, "choices": choices, "source_name": source, "from": from}, "merge"),
+			schema.Object(map[string]any{"merge": mergeID, "choices": choices, "source_name": source, "from": from,
+				"plan_token": schema.String("With from: the plan_token of the plan this is a further page of. It is then read, not made again, while it is kept."),
+			}, "merge"),
 			func(c *plugin.Call) (*plugin.Result, error) {
 				var a struct {
 					Merge   string  `json:"merge"`
 					Choices Choices `json:"choices"`
 					Name    string  `json:"source_name"`
 					From    int     `json:"from"`
+					Token   string  `json:"plan_token"`
 				}
 				if err := c.Decode(&a); err != nil {
 					return nil, err
 				}
-				r, err := merger().Plan(a.Merge, a.Choices, a.Name, a.From)
+				var r *Report
+				var err error
+				if a.From > 0 && a.Token != "" {
+					r, err = merger().PlanPage(a.Merge, a.Token, a.From)
+				}
+				if r == nil && err == nil {
+					r, err = merger().Plan(a.Merge, a.Choices, a.Name, a.From)
+				}
 				if err != nil {
 					return nil, err
 				}
@@ -126,7 +136,7 @@ func Tools(merger func() *Merger, changes []string) []plugin.Tool {
 				if err != nil {
 					return nil, err
 				}
-				return plugin.OK(fmt.Sprintf("Merged: %d changes.", r.Changes), r), nil
+				return plugin.OK(fmt.Sprintf("Merged: %d changes.", r.Changes), r.Brief()), nil
 			}),
 		tool("merge_settle", plugin.Write, "Note in the source's log that it was merged into another store. Changes no record.",
 			schema.Object(map[string]any{"receipt": schema.AnyObject("The answer of merge_apply.")}, "receipt"),
@@ -156,7 +166,7 @@ func Tools(merger func() *Merger, changes []string) []plugin.Tool {
 				if err != nil {
 					return nil, err
 				}
-				return plugin.OK("The merge is undone.", r), nil
+				return plugin.OK("The merge is undone.", r.Brief()), nil
 			}),
 		tool("merge_cancel", plugin.Write, "After a merge_apply or merge_undo that got no answer: refuses that try from now on, should it still arrive, and answers with the merge's receipt, or none when it was not made. Changes no record.",
 			schema.Object(map[string]any{"merge": mergeID, "from": from,
@@ -177,7 +187,7 @@ func Tools(merger func() *Merger, changes []string) []plugin.Tool {
 				}
 				rs := []*Report{}
 				if r != nil {
-					rs = append(rs, r)
+					rs = append(rs, r.Brief())
 				}
 				return unchanged(fmt.Sprintf("%d merges.", len(rs)), map[string]any{"receipts": rs}), nil
 			}),
@@ -194,6 +204,9 @@ func Tools(merger func() *Merger, changes []string) []plugin.Tool {
 				rs, err := merger().Receipts(a.Merge, a.From)
 				if err != nil {
 					return nil, err
+				}
+				for i := range rs {
+					rs[i] = rs[i].Brief()
 				}
 				return plugin.OK(fmt.Sprintf("%d merges.", len(rs)), map[string]any{"receipts": rs}), nil
 			}),

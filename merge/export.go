@@ -358,6 +358,9 @@ func (m *Merger) Stage(mergeID string, p *Page) (have int, err error) {
 			if _, err := tx.Exec(`DELETE FROM merge_stage WHERE at < ?`, now.Add(-stageFor).Unix()); err != nil {
 				return err
 			}
+			if _, err := tx.Exec(`DELETE FROM merge_items WHERE at < ?`, now.Add(-stageFor).Unix()); err != nil {
+				return err
+			}
 			store, err := m.Adapter.StoreID(tx)
 			if err != nil {
 				return err

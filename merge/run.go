@@ -71,15 +71,32 @@ type Report struct {
 	Token string `json:"plan_token,omitempty"`
 
 	// On a receipt.
-	State     string   `json:"state,omitempty"`
-	Direction string   `json:"direction,omitempty"`
-	At        string   `json:"at,omitempty"`
-	Backup    string   `json:"backup,omitempty"`
-	Choices   *Choices `json:"choices,omitempty"`
+	State     string `json:"state,omitempty"`
+	Direction string `json:"direction,omitempty"`
+	At        string `json:"at,omitempty"`
+	Backup    string `json:"backup,omitempty"`
+	// Choices are the owner's answers. An answer to a device leaves long
+	// ones out (Brief).
+	Choices *Choices `json:"choices,omitempty"`
 
 	Items []Item `json:"items,omitempty"`
 	// Next is where the following page of items starts, 0 at the end.
 	Next int `json:"next,omitempty"`
+}
+
+// briefAnswers is how many answers a receipt repeats to a device.
+const briefAnswers = 200
+
+// Brief is a receipt as it is sent: without a long list of answers, which
+// the device had given itself, so that many receipts fit one answer. The
+// log keeps them.
+func (r *Report) Brief() *Report {
+	if r == nil || r.Choices == nil || len(r.Choices.Items) <= briefAnswers {
+		return r
+	}
+	c := *r
+	c.Choices = nil
+	return &c
 }
 
 // The states of a merge in the log.
@@ -456,25 +473,93 @@ func (m *Merger) Plan(mergeID string, ch Choices, label string, from int) (*Repo
 	}
 	var out *Report
 	err = m.Host.Locked(func(db *sql.DB) error {
-		return m.tx(db, func(tx *sql.Tx) error {
-			w, err := m.run(tx, mergeID, ch, label, false)
-			if err != nil {
+		var w *work
+		if err := m.tx(db, func(tx *sql.Tx) error {
+			var err error
+			if w, err = m.run(tx, mergeID, ch, label, false); err != nil {
 				return err
 			}
-			out = w.report
-			if out.Token, err = m.token(w, mergeID, ch, label); err != nil {
-				return err
-			}
-			if out.Items, out.Next, err = pageItems(w.items, from); err != nil {
+			if w.report.Token, err = m.token(w, mergeID, ch, label); err != nil {
 				return err
 			}
 			return errRollback
-		})
+		}); err != nil {
+			return err
+		}
+		head := *w.report
+		out = w.report
+		var err error
+		if out.Items, out.Next, err = pageItems(w.items, from); err != nil || out.Next == 0 {
+			return err
+		}
+		return m.keepItems(db, mergeID, &head, w.items, out.Next)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// keepItems keeps the pages of a plan's items from start on, so that
+// reading them does not run the merge again for each. They are for looking
+// at: Apply runs the merge itself and goes by nothing kept here.
+func (m *Merger) keepItems(db *sql.DB, mergeID string, head *Report, items []Item, start int) error {
+	report, err := json.Marshal(head)
+	if err != nil {
+		return err
+	}
+	return m.tx(db, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(`DELETE FROM merge_items`); err != nil {
+			return err
+		}
+		for at := start; at > 0; {
+			page, next, err := pageItems(items, at)
+			if err != nil {
+				return err
+			}
+			b, err := json.Marshal(page)
+			if err != nil {
+				return err
+			}
+			if _, err := tx.Exec(`INSERT INTO merge_items (token, start, next, report, items, merge_id, at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+				head.Token, at, next, string(report), string(b), mergeID, m.now().Unix()); err != nil {
+				return err
+			}
+			at = next
+		}
+		return nil
+	})
+}
+
+// PlanPage reads a further page of the plan with this token: as it was
+// made, whatever changed since (Apply is what refuses then). nil when it is
+// not kept any more: another plan was made after it.
+func (m *Merger) PlanPage(mergeID, token string, from int) (*Report, error) {
+	var out *Report
+	err := m.Host.Locked(func(db *sql.DB) error {
+		return m.tx(db, func(tx *sql.Tx) error {
+			var report, items string
+			var next int
+			err := tx.QueryRow(`SELECT report, items, next FROM merge_items WHERE token = ? AND start = ? AND merge_id = ?`,
+				token, from, mergeID).Scan(&report, &items, &next)
+			if errors.Is(err, sql.ErrNoRows) {
+				return errRollback
+			}
+			if err != nil {
+				return err
+			}
+			r := &Report{}
+			if err := json.Unmarshal([]byte(report), r); err != nil {
+				return err
+			}
+			if err := json.Unmarshal([]byte(items), &r.Items); err != nil {
+				return err
+			}
+			r.Next, out = next, r
+			return errRollback
+		})
+	})
+	return out, err
 }
 
 // Apply carries out a planned merge. sourceDigest is the source's digest,
@@ -537,8 +622,10 @@ func (m *Merger) ApplyAttempt(mergeID, attempt string, ch Choices, label, token,
 			if err := w.log(tx, mergeID); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(`DELETE FROM merge_stage WHERE merge_id = ?`, mergeID); err != nil {
-				return err
+			for _, table := range []string{"merge_stage", "merge_items"} {
+				if _, err := tx.Exec(`DELETE FROM `+table+` WHERE merge_id = ?`, mergeID); err != nil {
+					return err
+				}
 			}
 			return m.at("logged")
 		})
