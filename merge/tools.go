@@ -19,6 +19,12 @@ func Tools(merger func() *Merger, changes []string) []plugin.Tool {
 	attempt := schema.String("A name for this one try, new for each call that is sent: 8 to 64 characters. merge_cancel takes it when no answer came.")
 	choices := schema.AnyObject("The owner's answers: {plan: store_id, settings: {key: store_id}, kinds: {kind: store_id or \"both\"}, items: {id: store_id or \"both\"}, alike: {kind: store_id}}. items also answers a pair that looks the same (alike in a plan), and alike all of a kind: the store whose version stands for the two.")
 	source := schema.String("What to call the source in the name of a record kept in both versions, like iPhone.")
+	closed := schema.Strings("Groups of records and rows that are switched off on the device this store is kept on (sleep): not taken, and counted, like those switched off in the store. The same in merge_state, merge_plan and merge_apply. What is here of them already stays.")
+	shut := func(groups []string) *Merger {
+		m := merger()
+		m.Shut = groups
+		return m
+	}
 	from := schema.Integer("Where the page of items starts. Default 0.")
 	tool := func(name, effect, desc string, input map[string]any, run plugin.Handler) plugin.Tool {
 		t := plugin.Tool{Name: name, Effect: effect, Description: desc + " For the owner's devices, not the agent.",
@@ -30,12 +36,15 @@ func Tools(merger func() *Merger, changes []string) []plugin.Tool {
 	}
 	return []plugin.Tool{
 		tool("merge_state", plugin.Read, "This store's id, and what another store must know of it to be exported for it.",
-			schema.Object(map[string]any{}),
+			schema.Object(map[string]any{"closed": closed}),
 			func(c *plugin.Call) (*plugin.Result, error) {
-				if err := c.Decode(&struct{}{}); err != nil {
+				var a struct {
+					Closed []string `json:"closed"`
+				}
+				if err := c.Decode(&a); err != nil {
 					return nil, err
 				}
-				s, err := merger().State()
+				s, err := shut(a.Closed).State()
 				if err != nil {
 					return nil, err
 				}
@@ -88,16 +97,17 @@ func Tools(merger func() *Merger, changes []string) []plugin.Tool {
 				return unchanged(fmt.Sprintf("%d of %d pages are here.", have, a.Pages), map[string]int{"have": have, "pages": a.Pages}), nil
 			}),
 		tool("merge_plan", plugin.Write, "What merging the staged source would do, with the conflicts to answer. It runs the merge and takes it back: no record changes.",
-			schema.Object(map[string]any{"merge": mergeID, "choices": choices, "source_name": source, "from": from,
+			schema.Object(map[string]any{"merge": mergeID, "choices": choices, "source_name": source, "from": from, "closed": closed,
 				"plan_token": schema.String("With from: the plan_token of the plan this is a further page of. It is then read, not made again, while it is kept."),
 			}, "merge"),
 			func(c *plugin.Call) (*plugin.Result, error) {
 				var a struct {
-					Merge   string  `json:"merge"`
-					Choices Choices `json:"choices"`
-					Name    string  `json:"source_name"`
-					From    int     `json:"from"`
-					Token   string  `json:"plan_token"`
+					Merge   string   `json:"merge"`
+					Choices Choices  `json:"choices"`
+					Name    string   `json:"source_name"`
+					From    int      `json:"from"`
+					Token   string   `json:"plan_token"`
+					Closed  []string `json:"closed"`
 				}
 				if err := c.Decode(&a); err != nil {
 					return nil, err
@@ -105,10 +115,10 @@ func Tools(merger func() *Merger, changes []string) []plugin.Tool {
 				var r *Report
 				var err error
 				if a.From > 0 && a.Token != "" {
-					r, err = merger().PlanPage(a.Merge, a.Token, a.From)
+					r, err = shut(a.Closed).PlanPage(a.Merge, a.Token, a.From)
 				}
 				if r == nil && err == nil {
-					r, err = merger().Plan(a.Merge, a.Choices, a.Name, a.From)
+					r, err = shut(a.Closed).Plan(a.Merge, a.Choices, a.Name, a.From)
 				}
 				if err != nil {
 					return nil, err
@@ -116,23 +126,24 @@ func Tools(merger func() *Merger, changes []string) []plugin.Tool {
 				return unchanged(fmt.Sprintf("%d changes, %d conflicts, %d to answer.", r.Changes, r.Conflicts, r.Unanswered), r), nil
 			}),
 		tool("merge_apply", plugin.Write, "Merge as planned, after a backup. Refused when either store or the choices changed since the plan. The same merge again answers with its receipt.",
-			schema.Object(map[string]any{"merge": mergeID, "attempt": attempt, "choices": choices, "source_name": source,
+			schema.Object(map[string]any{"merge": mergeID, "attempt": attempt, "choices": choices, "source_name": source, "closed": closed,
 				"plan_token":    schema.String("The plan's plan_token."),
 				"source_digest": schema.String("The source's digest, read again just now (merge_export with page 0)."),
 			}, "merge", "plan_token", "source_digest"),
 			func(c *plugin.Call) (*plugin.Result, error) {
 				var a struct {
-					Merge   string  `json:"merge"`
-					Choices Choices `json:"choices"`
-					Name    string  `json:"source_name"`
-					Attempt string  `json:"attempt"`
-					Token   string  `json:"plan_token"`
-					Digest  string  `json:"source_digest"`
+					Merge   string   `json:"merge"`
+					Choices Choices  `json:"choices"`
+					Name    string   `json:"source_name"`
+					Attempt string   `json:"attempt"`
+					Token   string   `json:"plan_token"`
+					Digest  string   `json:"source_digest"`
+					Closed  []string `json:"closed"`
 				}
 				if err := c.Decode(&a); err != nil {
 					return nil, err
 				}
-				r, err := merger().ApplyAttempt(a.Merge, a.Attempt, a.Choices, a.Name, a.Token, a.Digest)
+				r, err := shut(a.Closed).ApplyAttempt(a.Merge, a.Attempt, a.Choices, a.Name, a.Token, a.Digest)
 				if err != nil {
 					return nil, err
 				}

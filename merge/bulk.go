@@ -39,8 +39,9 @@ type Bulk interface {
 	// Chunks lists what the store holds, in the order it is to be added.
 	Chunks(tx *sql.Tx) ([]Chunk, error)
 	Rows(tx *sql.Tx, chunk string) ([]json.RawMessage, error)
-	// Adder starts adding a source's rows.
-	Adder(tx *sql.Tx) (Adder, error)
+	// Adder starts adding a source's rows. closed lists the groups nothing
+	// is to be added to or removed from: Closed's and Merger.Shut's.
+	Adder(tx *sql.Tx, closed []string) (Adder, error)
 	// TakeBack reverses a merge's adding. next returns what Add and Done
 	// gave as Undo, the last first, and nil at the end.
 	TakeBack(tx *sql.Tx, next func() ([]json.RawMessage, error)) error
@@ -71,6 +72,13 @@ type Added struct {
 // off. The other store never sends what this one is closed to.
 type Gated interface {
 	Closed(tx *sql.Tx) ([]string, error)
+}
+
+// Grouper is an Adapter in which records of one kind belong to different
+// groups: a weight read from Apple Health, and one typed in. What it
+// returns goes before Kind.Group; "" is for a record that is always taken.
+type Grouper interface {
+	Group(r Record) string
 }
 
 // RowCount is what a merge does with the rows of one group.
@@ -118,6 +126,14 @@ func (m *Merger) needsState() bool {
 	return bulk || gated
 }
 
+// group is what a record belongs to, "" for none.
+func (m *Merger) group(kinds map[string]Kind, r Record) string {
+	if g, ok := m.Adapter.(Grouper); ok {
+		return g.Group(r)
+	}
+	return kinds[r.Kind].Group
+}
+
 // State reads this store's, to export another one for it.
 func (m *Merger) State() (*State, error) {
 	out := &State{}
@@ -127,12 +143,12 @@ func (m *Merger) State() (*State, error) {
 			if out.Store, err = m.Adapter.StoreID(tx); err != nil {
 				return err
 			}
-			if !m.needsState() {
-				return errRollback
-			}
 			var h held
 			if h.Closed, err = m.closed(tx); err != nil {
 				return err
+			}
+			if !m.needsState() && len(h.Closed) == 0 {
+				return errRollback
 			}
 			if b, ok := m.Adapter.(Bulk); ok {
 				chunks, err := b.Chunks(tx)
@@ -157,18 +173,29 @@ func (m *Merger) State() (*State, error) {
 	return out, err
 }
 
+// closed lists what nothing is taken of: what the store is closed to, and
+// what the device says (Shut).
 func (m *Merger) closed(tx *sql.Tx) ([]string, error) {
-	g, ok := m.Adapter.(Gated)
-	if !ok {
-		return nil, nil
+	all := append([]string{}, m.Shut...)
+	if g, ok := m.Adapter.(Gated); ok {
+		own, err := g.Closed(tx)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, own...)
 	}
-	out, err := g.Closed(tx)
-	sort.Strings(out)
-	return out, err
+	sort.Strings(all)
+	out := all[:0]
+	for i, g := range all {
+		if i == 0 || g != all[i-1] {
+			out = append(out, g)
+		}
+	}
+	return out, nil
 }
 
 func (m *Merger) readState(state string) (*held, error) {
-	if !m.needsState() {
+	if state == "" && !m.needsState() {
 		return &held{}, nil
 	}
 	if state == "" {
@@ -190,7 +217,7 @@ func (m *Merger) shut(s *snapshot, h *held, omitted map[string]int) {
 	kinds, _ := m.kinds()
 	kept := s.recs[:0]
 	for _, r := range s.recs {
-		if g := kinds[r.Kind].Group; h.closedTo(g) {
+		if g := m.group(kinds, r.Record); h.closedTo(g) {
 			delete(s.by, id{r.Kind, r.Key})
 			if !r.Deleted {
 				omitted[g]++
@@ -209,7 +236,7 @@ func (m *Merger) addRows(tx *sql.Tx, mergeID string, closed *held, r *Report, ke
 	if !ok {
 		return nil
 	}
-	adder, err := b.Adder(tx)
+	adder, err := b.Adder(tx, closed.Closed)
 	if err != nil {
 		return err
 	}

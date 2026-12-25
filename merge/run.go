@@ -142,6 +142,7 @@ type work struct {
 	start   prior  // what undo puts back besides the records
 	digest  string // the destination's, before
 	pages   string // a sum over the staged pages
+	closed  []string
 }
 
 // run does the whole merge inside tx: Plan rolls it back, Apply commits.
@@ -184,11 +185,11 @@ func (m *Merger) run(tx *sql.Tx, mergeID string, ch Choices, label string, apply
 	shut := &held{Closed: closed}
 	kinds, _ := m.kinds()
 	for _, r := range records {
-		if g := kinds[r.Kind].Group; shut.closedTo(g) {
+		if g := m.group(kinds, r); shut.closedTo(g) {
 			return nil, refuse("%s was switched off here after the copy was made: start the merge again", g)
 		}
 	}
-	w := &work{digest: dst.digest(), pages: pages}
+	w := &work{digest: dst.digest(), pages: pages, closed: closed}
 	m.shut(dst, shut, map[string]int{})
 	own, err := remember(tx, h.Store)
 	if err != nil {
@@ -448,7 +449,7 @@ func (m *Merger) token(w *work, mergeID string, ch Choices, label string) (strin
 	if err != nil {
 		return "", err
 	}
-	return sum(strings.Join([]string{mergeID, w.digest, w.report.SourceDigest, w.pages, string(b), label,
+	return sum(strings.Join([]string{mergeID, w.digest, w.report.SourceDigest, w.pages, string(b), label, strings.Join(w.closed, ","),
 		fmt.Sprint(m.Adapter.Schema()), fmt.Sprint(Format), m.Version}, "\n")), nil
 }
 

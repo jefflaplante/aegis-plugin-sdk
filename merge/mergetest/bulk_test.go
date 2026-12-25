@@ -106,7 +106,9 @@ type adder struct {
 	groups map[string]bool
 }
 
-func (s *bulky) Adder(tx *sql.Tx) (merge.Adder, error) { return &adder{tx, map[string]bool{}}, nil }
+func (s *bulky) Adder(tx *sql.Tx, _ []string) (merge.Adder, error) {
+	return &adder{tx, map[string]bool{}}, nil
+}
 
 type undoRow struct {
 	Row   row  `json:"row"`
@@ -364,6 +366,75 @@ func TestClosedGroup(t *testing.T) {
 	}
 	if _, err := a.merger().Export(b.id, "", 1, ""); err == nil || !strings.Contains(err.Error(), "merge_state") {
 		t.Fatalf("exported without the state: %v", err)
+	}
+}
+
+// What the device says is switched off is left out like what the store is
+// closed to: nothing is copied, and nothing that is here goes, though it
+// was removed or replaced at the source.
+func TestShutByTheDevice(t *testing.T) {
+	a, b := newBulky(t, "store-a"), newBulky(t, "store-b")
+	a.write("item", "one", "", at(1), body{Name: "one"})
+	a.set("heart", "01", "k", 1)
+	bulkMerge(t, a, b, "merge-00")
+	a.write("item", "one", "", at(2), body{Name: "changed"})
+	a.write("item", "two", "", at(2), body{Name: "two"})
+	a.set("heart", "01", "k", -1)
+	a.set("heart", "01", "new", 1)
+	a.set("sleep", "01", "k", 1)
+	shut := func() *merge.Merger {
+		m := b.merger()
+		m.Shut = []string{"things", "heart", "heart"}
+		return m
+	}
+	bring := func(mergeID string, st *merge.State) *merge.Page {
+		t.Helper()
+		p, err := a.merger().Export(b.id, st.State, 1, "")
+		if err != nil || p.Pages != 1 {
+			t.Fatalf("%+v %v", p, err)
+		}
+		if _, err := b.merger().Stage(mergeID, p); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	st, err := shut().State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := bring("merge-01", st)
+	if text := gunzip(t, p.Data); strings.Contains(text, "two") || strings.Contains(text, "heart") {
+		t.Fatalf("sent: %s", text)
+	}
+	r, err := shut().Plan("merge-01", merge.Choices{}, "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Rows["things"].Omitted != 2 || r.Rows["heart"].Omitted == 0 || r.Changes != 1 {
+		t.Fatalf("%+v %+v %+v", r, r.Rows["things"], r.Rows["heart"])
+	}
+	// Switched on or off since the plan: it is not what was looked at.
+	if _, err := b.merger().Apply("merge-01", merge.Choices{}, "", r.Token, p.Header.Digest); err == nil {
+		t.Fatal("applied with other switches than planned")
+	}
+	if _, err := shut().Apply("merge-01", merge.Choices{}, "", r.Token, p.Header.Digest); err != nil {
+		t.Fatal(err)
+	}
+	if b.name("item", "one") != "one" || b.name("item", "two") != "" || len(b.all()) != 2 {
+		t.Fatalf("%v %v", b.live(), b.all())
+	}
+	// Switched off after the copy: nothing of it is taken.
+	if st, err = b.merger().State(); err != nil {
+		t.Fatal(err)
+	}
+	bring("merge-02", st)
+	if _, err := shut().Plan("merge-02", merge.Choices{}, "", 0); err == nil || !strings.Contains(err.Error(), "switched off here") {
+		t.Fatal(err)
+	}
+	// Switched on again, it comes.
+	bulkMerge(t, a, b, "merge-03")
+	if b.name("item", "one") != "changed" || b.name("item", "two") != "two" {
+		t.Fatal(b.live())
 	}
 }
 

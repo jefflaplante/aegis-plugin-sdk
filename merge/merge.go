@@ -186,6 +186,13 @@ type Merger struct {
 	Plugin, Version string
 	Now             func() time.Time
 
+	// Shut lists groups the owner's device says are switched off, besides
+	// those the store itself is closed to (Gated). The device that keeps
+	// the store has switches of its own the store knows nothing of. It must
+	// say the same for the state, the plan and the apply: a plan made
+	// with other ones is refused.
+	Shut []string
+
 	// Step, when set, is called at each point a merge could stop; an error
 	// stops it there. For tests.
 	Step func(name string) error
