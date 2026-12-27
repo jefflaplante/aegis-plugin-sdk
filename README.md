@@ -103,7 +103,13 @@ So that plugins do not drift again, these are the same everywhere:
 - **Older gateways.** A view is drawn once, in full. The SDK rewrites it when
   the gateway does not list `surface.rich.v1`, takes out what opens a sheet
   when it does not list `surface.sheet.v1`, and leaves out row bars, stacked
-  bars and limit lines when it does not list `surface.bars.v1`.
+  bars and limit lines when it does not list `surface.bars.v1`. A form's long
+  text, mail address field and button name (`scene.Form`, `LongField`,
+  `EmailField`) become lines of text when it does not list `surface.forms.v1`.
+- **Long text from a tap.** The agent's call that the owner approved comes as
+  a tap too, and its card shows only the first 1500 characters. A tool that
+  takes long text checks `Call.Context.OwnHand()` and refuses more than that
+  when it is false.
 - **`paths`.** Set `Plugin.Paths` and every plugin answers the same question
   the same way, without opening its store.
 

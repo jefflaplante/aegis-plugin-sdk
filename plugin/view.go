@@ -99,9 +99,14 @@ func (p *Plugin) View(req protocol.ViewRequest) (*protocol.ViewResult, error) {
 			return nil, fmt.Errorf("view %s: %w", v.Name, err)
 		}
 	}
+	if !req.Has(protocol.CapForms) {
+		if res.Root, err = scene.NoLongForms(res.Root); err != nil {
+			return nil, fmt.Errorf("view %s: %w", v.Name, err)
+		}
+	}
 	return res, nil
 }
 
 // AllCapabilities is what a view run by hand at a terminal is drawn for:
 // the scene in full.
-var AllCapabilities = []string{protocol.CapSheet, protocol.CapRich, protocol.CapBars}
+var AllCapabilities = []string{protocol.CapSheet, protocol.CapRich, protocol.CapBars, protocol.CapForms}

@@ -185,6 +185,10 @@ const (
 	// chart's `stacked` and `limit`). The SDK leaves them out of a scene
 	// for a gateway that does not list it.
 	CapBars = "surface.bars.v1"
+	// CapForms: the gateway accepts the form additions (a text field's
+	// `multiline` and `content`, a form's `submit`). The SDK leaves them
+	// out of a scene for a gateway that does not list it.
+	CapForms = "surface.forms.v1"
 )
 
 // ViewRequest is what Conduit writes on stdin for `view`. A gateway from
@@ -321,7 +325,9 @@ type CallContext struct {
 	// AttendedMark, not Attended: the struct also has the Attended method.)
 	AttendedMark *bool `json:"attended,omitempty"`
 	// Via names the plugin an OriginPlugin call reads for, and RootOrigin
-	// what that plugin was run for: an origin, or RootView.
+	// what that plugin was run for: an origin, or RootView. An OriginTap
+	// or OriginCLI call the agent wrote and the owner approved has
+	// OriginAgent, and a tap on the plugin's own tile OriginTap.
 	Via        string `json:"via,omitempty"`
 	RootOrigin string `json:"root_origin,omitempty"`
 }
@@ -334,11 +340,29 @@ func (c CallContext) ForAgent() bool {
 	switch c.Origin {
 	case OriginAgent:
 		return true
+	case OriginTap, OriginCLI:
+		return c.RootOrigin == OriginAgent
 	case OriginPlugin:
 		return c.RootOrigin == OriginAgent || c.RootOrigin == ""
 	}
 	return false
 }
+
+// OwnHand reports whether the owner made this call themselves: at the
+// command line, or with a tap the gateway says was theirs. The agent's call
+// that the owner approved comes as a tap as well, and its approval card
+// shows only the first ApprovalRoom characters of the arguments; a tool
+// that takes long text refuses more than that when this is false. A gateway
+// from before the mark sends none, which reads as false for a tap. Such a
+// gateway runs the approved call as OriginCLI only for a tool that does not
+// list OriginTap, so list both.
+func (c CallContext) OwnHand() bool {
+	return c.Origin == OriginCLI && c.RootOrigin == "" || c.Origin == OriginTap && c.RootOrigin == OriginTap
+}
+
+// ApprovalRoom is how many characters of a call's arguments, written as
+// JSON, the gateway shows on an approval card.
+const ApprovalRoom = 1500
 
 // Attended reports whether a person is watching this call.
 //

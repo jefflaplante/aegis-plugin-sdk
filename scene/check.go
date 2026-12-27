@@ -40,6 +40,7 @@ const (
 	MaxSliderID     = 58
 	MaxOptions      = 8
 	MaxFormFields   = 6
+	MaxFormSubmit   = 24
 	MaxEdgeActions  = 3
 	MaxMenuActions  = 8
 	MaxSliderStops  = 5
@@ -384,6 +385,11 @@ func (c *checker) form(raw any, path string) map[string]bool {
 	if len(fields) == 0 || len(fields) > MaxFormFields {
 		c.bad(path, "a form of %d fields, use 1 to %d", len(fields), MaxFormFields)
 	}
+	if submit, has := f["submit"]; has {
+		if s, _ := submit.(string); s == "" || len([]rune(s)) > MaxFormSubmit {
+			c.bad(path, "submit %v, use 1 to %d characters", submit, MaxFormSubmit)
+		}
+	}
 	for _, x := range fields {
 		field, _ := x.(map[string]any)
 		name := str(field, "name")
@@ -419,6 +425,12 @@ func (c *checker) form(raw any, path string) map[string]bool {
 		case "text":
 		default:
 			c.bad(path, "field %s has kind %v, use time, choice or text", name, field["kind"])
+		}
+		if content := field["content"]; content != nil && content != "email" {
+			c.bad(path, "field %s has content %v, use email", name, content)
+		}
+		if field["kind"] != "text" && (field["multiline"] != nil || field["content"] != nil) {
+			c.bad(path, "field %s has multiline or content but is not a text", name)
 		}
 		if field["kind"] != "choice" && opts != nil {
 			c.bad(path, "field %s has options but is not a choice", name)

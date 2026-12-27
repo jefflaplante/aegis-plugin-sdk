@@ -17,7 +17,7 @@ import (
 // without the bar additions, one that opens sheets but has no rich additions, and one from before
 // view requests.
 var Gateways = map[string][]string{
-	"rich":   {protocol.CapSheet, protocol.CapRich, protocol.CapBars},
+	"rich":   {protocol.CapSheet, protocol.CapRich, protocol.CapBars, protocol.CapForms},
 	"nobars": {protocol.CapSheet, protocol.CapRich},
 	"sheets": {protocol.CapSheet},
 	"legacy": nil,
