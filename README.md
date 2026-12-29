@@ -53,7 +53,7 @@ if err := p.Main(args, os.Stdin, os.Stdout); err != nil {
 | Package | What it holds |
 | --- | --- |
 | `protocol` | The wire types and constants: manifest, call and view requests and results, origins, capabilities, the gateway's bounds, and the manifest validation the gateway applies. |
-| `plugin` | A plugin described as data, and `Main` to serve it: origin rules, strict argument decoding, tool failure against protocol failure, the default `changed`, the fallback for older gateways, the `paths` tool. |
+| `plugin` | A plugin described as data, and `Main` to serve it: origin rules, strict argument decoding, tool failure against protocol failure, the default `changed`, the fallback for older gateways, the `paths` tool. `View.Personal` keeps a view from ever being shared with the household; `SignIn` names the tool behind `/plugins signin`. |
 | `series` | The `metrics` and `series` tools every plugin with figures over time offers the same way, with the bounds on a question. |
 | `schema` | Short builders for a tool's JSON Schema. |
 | `scene` | Builders for scene nodes, `Plain` (the rewrite for a gateway without `surface.rich.v1`) and `Check` (a pre-flight for a scene against the manifest). |

@@ -120,7 +120,25 @@ func (m *Manifest) Validate(name string) error {
 			return fmt.Errorf("tool %s: %w", t.Name, err)
 		}
 	}
-	return nil
+	return m.checkSignIn()
+}
+
+// checkSignIn checks the tool Manifest.SignIn names: one that nobody but a
+// person's own command can reach.
+func (m *Manifest) checkSignIn() error {
+	if m.SignIn == "" {
+		return nil
+	}
+	for _, t := range m.Tools {
+		if t.Name != m.SignIn {
+			continue
+		}
+		if t.Effect != EffectWrite || len(t.Origins) != 1 || t.Origins[0] != OriginCLI || t.Share {
+			return fmt.Errorf("sign_in: %s must be a write tool with the one origin %q", t.Name, OriginCLI)
+		}
+		return nil
+	}
+	return fmt.Errorf("sign_in names unknown tool %q", m.SignIn)
 }
 
 // needArgRe is a whole-value template of a need's argument.

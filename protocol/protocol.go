@@ -90,6 +90,14 @@ type Manifest struct {
 	Guide string `json:"guide,omitempty"`
 	Tools []Tool `json:"tools"`
 	Views []View `json:"views,omitempty"`
+	// SignIn names the tool that signs a person in to an outside service
+	// (Google, say) from their own chat. Conduit runs it only when that
+	// person sends `/plugins signin <plugin> <text>`, with {"text": "..."}
+	// and the origin cli, on their own instance, and shows them the answer
+	// itself: neither the text nor the answer reaches the model or the
+	// history, and the agent is never offered the tool. It must be a write
+	// tool whose only origin is cli.
+	SignIn string `json:"sign_in,omitempty"`
 }
 
 // Tool is one callable operation.
@@ -175,6 +183,9 @@ type View struct {
 	// Sheet marks a view that a row or a button of another view opens with
 	// arguments. It is never a tile of its own.
 	Sheet bool `json:"sheet,omitempty"`
+	// Personal marks a view that shows one person's own records. Conduit
+	// never shares it with the household, whatever the config lists.
+	Personal bool `json:"personal,omitempty"`
 	// Needs is what the gateway reads from other plugins before it draws
 	// this view. The answers are ViewRequest.Peers.
 	Needs []Need `json:"needs,omitempty"`

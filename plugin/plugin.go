@@ -137,6 +137,9 @@ type View struct {
 	Description string
 	// Sheet marks a view that a row or a button opens with arguments.
 	Sheet bool
+	// Personal marks a view of one person's own records, which the gateway
+	// never shares with the household (protocol.View.Personal).
+	Personal bool
 	// Span is how many columns wide the tile starts on a wide layout (1 to
 	// 4), Column the column of a wide page it stacks in. Zero leaves
 	// either to the gateway.
@@ -164,6 +167,9 @@ type Plugin struct {
 	Guide string
 	Tools []Tool
 	Views []View
+	// SignIn names the tool that signs a person in from their own chat
+	// (protocol.Manifest.SignIn).
+	SignIn string
 
 	// TurnsMarked says the gateway marks a turn a person is in with
 	// `interactive: true` and leaves the mark off every other turn, so an
@@ -286,12 +292,12 @@ func (p *Plugin) view(name string) *View {
 // that builds its command line from its tools reads them here.
 func (p *Plugin) Manifest() protocol.Manifest {
 	m := protocol.Manifest{Protocol: protocol.Version, Name: p.Name, Version: p.Version,
-		Description: p.Description, Guide: p.Guide}
+		Description: p.Description, Guide: p.Guide, SignIn: p.SignIn}
 	for _, t := range p.tools() {
 		m.Tools = append(m.Tools, t.wire())
 	}
 	for _, v := range p.Views {
-		m.Views = append(m.Views, protocol.View{Name: v.Name, Title: v.Title, Description: v.Description, Sheet: v.Sheet, Needs: v.Needs})
+		m.Views = append(m.Views, protocol.View{Name: v.Name, Title: v.Title, Description: v.Description, Sheet: v.Sheet, Personal: v.Personal, Needs: v.Needs})
 	}
 	return m
 }
