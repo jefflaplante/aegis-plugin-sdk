@@ -24,6 +24,9 @@ import (
 // stays in the gateway.
 var passEnv = []string{"PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "TZ", "TMPDIR"}
 
+// memberPassEnv is passEnv for a member's own instance.
+var memberPassEnv = []string{"PATH", "LANG", "LC_ALL", "TZ"}
+
 // Gateway runs a plugin's executable the way a Conduit gateway does: no
 // shell, the small environment, the request on stdin, a timeout, bounded
 // output, and the checks the gateway makes on what comes back. It makes no
@@ -40,6 +43,12 @@ type Gateway struct {
 	// DataDir is the plugin's private directory, for an entry with
 	// "private_data": true. Empty leaves CONDUIT_PLUGIN_DATA unset.
 	DataDir string
+	// Member makes this the own instance of a household member,
+	// "m_alice" (config entry `"members": "own"`): calls carry that
+	// principal, and the plugin gets the small environment of such an
+	// instance, with HOME and the working directory at DataDir, which it
+	// needs. Env is then the entry's `member_env`.
+	Member string
 	// Dir is the working directory. Empty is the executable's directory.
 	Dir string
 	// Timeout bounds one call. Zero is the gateway's default, 30 seconds.
@@ -167,7 +176,11 @@ func checkExecutable(path string) error {
 
 func (g *Gateway) env() []string {
 	var out []string
-	for _, k := range passEnv {
+	pass := passEnv
+	if g.Member != "" {
+		pass = memberPassEnv
+	}
+	for _, k := range pass {
 		if v, ok := os.LookupEnv(k); ok {
 			out = append(out, k+"="+v)
 		}
@@ -177,6 +190,9 @@ func (g *Gateway) env() []string {
 	}
 	if g.DataDir != "" {
 		out = append(out, protocol.EnvDataDir+"="+g.DataDir)
+	}
+	if g.Member != "" {
+		out = append(out, protocol.EnvMember+"="+g.Member, "HOME="+g.DataDir, "TMPDIR="+os.TempDir())
 	}
 	return append(out, protocol.EnvPlugin+"="+g.Name,
 		fmt.Sprintf("%s=%d", protocol.EnvProtocol, protocol.Version), "CONDUIT_TOOL_SHELL=1")
@@ -200,6 +216,12 @@ func (g *Gateway) run(timeout time.Duration, stdin []byte, limit int, verb ...st
 	cmd.Dir = g.Dir
 	if cmd.Dir == "" {
 		cmd.Dir = filepath.Dir(g.Path)
+	}
+	if g.Member != "" {
+		if g.DataDir == "" {
+			return nil, g.fail(verb[0], "a member's instance needs DataDir", nil)
+		}
+		cmd.Dir = g.DataDir
 	}
 	cmd.Env = g.env()
 	cmd.Stdin = bytes.NewReader(stdin)
@@ -262,9 +284,24 @@ func (g *Gateway) Call(tool string, args map[string]any, cc protocol.CallContext
 	return g.call(tool, args, cc, protocol.MaxResultBytes, 0)
 }
 
+// person is the principal of a call by hand or by the agent.
+func (g *Gateway) person() string {
+	if g.Member != "" {
+		return g.Member
+	}
+	return protocol.PrincipalOwner
+}
+
+// ByMember is Call from a model turn of the household member called name,
+// who is in it: on the owner's instance, a tool shared with members.
+func (g *Gateway) ByMember(name, tool string, args map[string]any) (*CallResult, error) {
+	yes := true
+	return g.Call(tool, args, protocol.CallContext{Origin: protocol.OriginAgent, Principal: protocol.MemberPrincipal(name), Interactive: &yes})
+}
+
 // Agent is Call from a model turn; interactive says a person is in it.
 func (g *Gateway) Agent(tool string, args map[string]any, interactive bool) (*CallResult, error) {
-	cc := protocol.CallContext{Origin: protocol.OriginAgent, Principal: protocol.PrincipalOwner}
+	cc := protocol.CallContext{Origin: protocol.OriginAgent, Principal: g.person()}
 	if interactive {
 		cc.Interactive = &interactive
 	}
@@ -273,7 +310,7 @@ func (g *Gateway) Agent(tool string, args map[string]any, interactive bool) (*Ca
 
 // Tap is Call from the owner's gesture on a tile.
 func (g *Gateway) Tap(tool string, args map[string]any) (*CallResult, error) {
-	return g.Call(tool, args, protocol.CallContext{Origin: protocol.OriginTap, Principal: protocol.PrincipalOwner})
+	return g.Call(tool, args, protocol.CallContext{Origin: protocol.OriginTap, Principal: g.person()})
 }
 
 // Tick is the timer's call: no arguments, origin timer, principal system.
@@ -285,7 +322,7 @@ func (g *Gateway) Tick(tool string) (*CallResult, error) {
 // endpoint: the body is the tool's arguments, the answer's `data` what the
 // device gets back, with the endpoint's larger bound.
 func (g *Gateway) Ingest(tool string, body map[string]any, client string) (*CallResult, error) {
-	cc := protocol.CallContext{Origin: protocol.OriginDevice, Principal: protocol.PrincipalOwner, Client: client}
+	cc := protocol.CallContext{Origin: protocol.OriginDevice, Principal: g.person(), Client: client}
 	return g.call(tool, body, cc, protocol.MaxIngestDataBytes+protocol.IngestEnvelopeBytes, protocol.MaxIngestDataBytes)
 }
 
@@ -301,7 +338,7 @@ func (g *Gateway) Query(tool string, body map[string]any, client string) (*CallR
 			return nil, g.fail("call", "query names the write tool "+tool, nil)
 		}
 	}
-	cc := protocol.CallContext{Origin: protocol.OriginDevice, Principal: protocol.PrincipalOwner, Client: client}
+	cc := protocol.CallContext{Origin: protocol.OriginDevice, Principal: g.person(), Client: client}
 	return g.Call(tool, body, cc)
 }
 
@@ -393,7 +430,7 @@ func (g *Gateway) Shared(tool string, args map[string]any, via, root string) (*C
 			return nil, g.fail("call", tool+" is not shared", nil)
 		}
 	}
-	return g.Call(tool, args, protocol.CallContext{Origin: protocol.OriginPlugin, Principal: protocol.PrincipalOwner, Via: via, RootOrigin: root})
+	return g.Call(tool, args, protocol.CallContext{Origin: protocol.OriginPlugin, Principal: g.person(), Via: via, RootOrigin: root})
 }
 
 func contains(list []string, s string) bool {

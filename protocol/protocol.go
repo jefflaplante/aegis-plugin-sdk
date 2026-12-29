@@ -16,7 +16,11 @@
 // dependencies beyond the standard library.
 package protocol
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"os"
+	"strings"
+)
 
 // Version is the plugin protocol this package speaks.
 const Version = 1
@@ -30,6 +34,11 @@ const (
 	// EnvDataDir is the plugin's private directory. It is set only for a
 	// config entry with "private_data": true.
 	EnvDataDir = "CONDUIT_PLUGIN_DATA"
+	// EnvMember names the household member a plugin's instance belongs to,
+	// "m_alice". The gateway sets it only for an instance that is a
+	// member's own (config entry `"members": "own"`), with that member's
+	// private directory in EnvDataDir; the owner's instance never has it.
+	EnvMember = "CONDUIT_PLUGIN_MEMBER"
 	// EnvGatewayDataDir is the gateway's own data directory. The gateway
 	// does not pass it to a plugin; a person's shell may have it.
 	EnvGatewayDataDir = "CONDUIT_DATA_DIR"
@@ -297,7 +306,23 @@ func KnownOrigin(s string) bool {
 const (
 	PrincipalOwner  = "owner"
 	PrincipalSystem = "system"
+	// PrincipalMemberPrefix starts the principal of a household member,
+	// "m_alice" (MemberPrincipal, CallContext.Member).
+	PrincipalMemberPrefix = "m_"
 )
+
+// MemberPrincipal is the principal of the household member called name.
+func MemberPrincipal(name string) string { return PrincipalMemberPrefix + name }
+
+// IsMember reports whether principal is a household member's.
+func IsMember(principal string) bool {
+	return len(principal) > len(PrincipalMemberPrefix) && strings.HasPrefix(principal, PrincipalMemberPrefix)
+}
+
+// InstanceMember is the member whose own instance this process is, "" for
+// the owner's. A tool that would reach files outside its data directory
+// (an export to a folder the caller names) must not do so for a member.
+func InstanceMember() string { return os.Getenv(EnvMember) }
 
 // CallContext says who is calling and from where.
 //
@@ -330,6 +355,18 @@ type CallContext struct {
 	// OriginAgent, and a tap on the plugin's own tile OriginTap.
 	Via        string `json:"via,omitempty"`
 	RootOrigin string `json:"root_origin,omitempty"`
+}
+
+// Member is the household member who called, "" when it was not one. On
+// the owner's instance that is a member using a tool the owner shared
+// (config entry `"members": "shared"`): the answer is read by them, not by
+// the owner. A member's own instance is told by InstanceMember, its timer
+// calls (principal "system") included.
+func (c CallContext) Member() string {
+	if IsMember(c.Principal) {
+		return c.Principal
+	}
+	return ""
 }
 
 // ForAgent reports whether the answer can reach the model: the agent

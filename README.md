@@ -57,7 +57,7 @@ if err := p.Main(args, os.Stdin, os.Stdout); err != nil {
 | `series` | The `metrics` and `series` tools every plugin with figures over time offers the same way, with the bounds on a question. |
 | `schema` | Short builders for a tool's JSON Schema. |
 | `scene` | Builders for scene nodes, `Plain` (the rewrite for a gateway without `surface.rich.v1`) and `Check` (a pre-flight for a scene against the manifest). |
-| `datadir` | Which directory a tool keeps its files in, and why: `--dir`, `$CONDUIT_PLUGIN_DATA`, the tool's own variable, the default. |
+| `datadir` | Which directory a tool keeps its files in, and why: `--dir`, `$CONDUIT_PLUGIN_DATA`, the tool's own variable, the default. In a household member's own instance (`CONDUIT_PLUGIN_MEMBER`) always `$CONDUIT_PLUGIN_DATA`. |
 | `pathsreport` | The report behind every plugin's `paths` tool. |
 | `merge` | Brings one store's records into another when the owner asks, in either direction: a plan to look at first, the owner's answers, a backup, and undo. A plugin says what its records are; the package has no dependencies, and its tests are the nested module `merge/mergetest`. |
 | `lock` | A bounded `flock` around a read-change-write. |

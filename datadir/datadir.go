@@ -14,7 +14,11 @@
 //     $CONDUIT_PLUGIN_DATA, so the command line and the plugin use the
 //     same files whenever they run as the same user.
 //
-// Either way the order is: the --dir flag, then (for a private store)
+// A household member's own instance (protocol.InstanceMember) is always
+// private: both policies use $CONDUIT_PLUGIN_DATA then and nothing else can
+// name another place, because every other place is the owner's.
+//
+// Otherwise the order is: the --dir flag, then (for a private store)
 // $CONDUIT_PLUGIN_DATA, then the tool's own variable, then the default.
 package datadir
 
@@ -78,6 +82,13 @@ func (s Spec) DefaultDir() string {
 // Resolve returns the data directory and what chose it. flagValue is the
 // --dir flag, empty when it was not given.
 func (s Spec) Resolve(flagValue string) (dir, source string) {
+	if m := protocol.InstanceMember(); m != "" {
+		if d := os.Getenv(protocol.EnvDataDir); d != "" {
+			return d, "$" + protocol.EnvDataDir + " (a household member's own instance)"
+		}
+		// Never the owner's files: a place that cannot exist.
+		return filepath.Join(os.DevNull, s.Tool), "no $" + protocol.EnvDataDir + " for a household member's instance"
+	}
 	if flagValue != "" {
 		return flagValue, s.flag()
 	}

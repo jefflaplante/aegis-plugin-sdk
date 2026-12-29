@@ -87,3 +87,23 @@ func TestReportSharedDefaultNote(t *testing.T) {
 		t.Errorf("a run with $ACME_DIR is not at the default:\n%s", text)
 	}
 }
+
+// A member's instance uses its private directory whatever else is named,
+// and never falls back to a place of the owner's.
+func TestResolveForMember(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("ACME_DIR", "/own")
+	t.Setenv(protocol.EnvMember, "m_alice")
+	t.Setenv(protocol.EnvDataDir, "/alice")
+	for _, s := range []Spec{{Tool: "acme"}, {Tool: "acme", PluginData: true}} {
+		if dir, source := s.Resolve("/flag"); dir != "/alice" || !strings.Contains(source, "member") {
+			t.Errorf("%+v: %s (%s)", s, dir, source)
+		}
+	}
+	t.Setenv(protocol.EnvDataDir, "")
+	dir, _ := Spec{Tool: "acme"}.Resolve("/flag")
+	if err := os.MkdirAll(dir, 0o700); err == nil {
+		t.Errorf("without a private directory it uses %s", dir)
+	}
+}
